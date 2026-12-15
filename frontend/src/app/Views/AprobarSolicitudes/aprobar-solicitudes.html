@@ -11,7 +11,21 @@
 
       <div class="as-topbar-actions">
         <a routerLink="/home" class="as-back-link">← Volver al Home</a>
-        <button type="button" class="as-btn-yellow" (click)="cargarSolicitudes()">
+        <button
+          *ngIf="esRrhh()"
+          type="button"
+          class="as-btn-yellow"
+          [disabled]="cargando() || exportandoReporte()"
+          (click)="generarReporteExcel()"
+        >
+          {{ exportandoReporte() ? 'Generando reporte...' : 'Generar reporte' }}
+        </button>
+        <button
+          type="button"
+          class="as-btn-yellow"
+          [disabled]="cargando()"
+          (click)="cargarSolicitudes()"
+        >
           Actualizar
         </button>
       </div>
@@ -61,7 +75,7 @@
           <tbody>
             <tr *ngFor="let sol of solicitudes()" (click)="abrirFicha(sol)">
               <td><strong>{{ sol.nombre_colaborador }}</strong></td>
-              <td>{{ sol.rango_o_fechas }}</td>
+              <td>{{ formatearRangoOFechasDDMMAAAA(sol.rango_o_fechas) }}</td>
               <td>{{ sol.dias_horas }}</td>
               <td>{{ sol.motivo }}</td>
               <td>
@@ -101,11 +115,11 @@
         <div class="as-meta-grid">
           <div class="as-meta-item">
             <label>Fecha solicitud</label>
-            <span>{{ ficha.fecha_solicitud || '-' }}</span>
+            <span>{{ formatearFechaDDMMAAAA(ficha.fecha_solicitud) }}</span>
           </div>
           <div class="as-meta-item">
             <label>Fecha(s) permiso</label>
-            <span>{{ ficha.rango_o_fechas || '-' }}</span>
+            <span>{{ formatearRangoOFechasDDMMAAAA(ficha.rango_o_fechas) }}</span>
           </div>
           <div class="as-meta-item">
             <label>Días / Horas</label>
@@ -121,18 +135,72 @@
           <strong>Motivo:</strong> {{ ficha.motivo }}
         </div>
 
-        <div class="as-evidencia-box" *ngIf="ficha.evidencia_nombre || tieneEvidenciaDescargable(ficha)" style="margin: 12px 0; display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap;">
-          <div>
-            <strong>Evidencia adjunta:</strong>
-            <span>{{ ficha.evidencia_nombre || ('Archivo_Solicitud_' + ficha.id) }}</span>
+        <!-- Evidencias cargadas en base de datos / archivos -->
+        <div
+          class="as-evidencia-box"
+          *ngIf="cargandoEvidencias() || evidenciasFicha().length > 0 || ficha.evidencia_nombre || tieneEvidenciaDescargable(ficha)"
+          style="margin: 12px 0; padding: 12px; border: 1px solid #d9dee7; border-radius: 8px; background: #fafbfd;"
+        >
+          <div style="display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap;">
+            <div>
+              <strong>Constancias / Evidencias cargadas:</strong>
+              <span *ngIf="cargandoEvidencias()"> Cargando archivos...</span>
+              <span *ngIf="!cargandoEvidencias() && evidenciasFicha().length > 0">
+                {{ evidenciasFicha().length }} archivo(s)
+              </span>
+              <span *ngIf="!cargandoEvidencias() && evidenciasFicha().length === 0 && ficha.evidencia_nombre">
+                {{ ficha.evidencia_nombre }}
+              </span>
+            </div>
+
+            <button
+              *ngIf="evidenciasFicha().length === 0 && tieneEvidenciaDescargable(ficha)"
+              type="button"
+              class="as-btn-secondary"
+              (click)="descargarEvidencia(ficha)"
+            >
+              Descargar evidencia
+            </button>
           </div>
-          <button
-            type="button"
-            class="as-btn-secondary"
-            (click)="descargarEvidencia(ficha)"
+
+          <div
+            *ngIf="!cargandoEvidencias() && evidenciasFicha().length > 0"
+            style="display: grid; grid-template-columns: repeat(auto-fill, minmax(210px, 1fr)); gap: 12px; margin-top: 12px;"
           >
-            Descargar evidencia
-          </button>
+            <div
+              *ngFor="let ev of evidenciasFicha()"
+              style="border: 1px solid #e2e8f0; border-radius: 6px; padding: 8px; background: #ffffff;"
+            >
+              <div style="font-weight: 600; font-size: 0.85rem; word-break: break-word; margin-bottom: 6px;">
+                {{ ev.nombre_original }}
+              </div>
+              <div *ngIf="ev.observacion" style="font-size: 0.78rem; color: #555; margin-bottom: 8px;">
+                {{ ev.observacion }}
+              </div>
+
+              <ng-container *ngIf="esImagenEvidencia(ev.tipo_mime, ev.nombre_original); else enlaceDocumentoEv">
+                <a [href]="construirUrlEvidencia(ev.ruta_archivo)" target="_blank" rel="noopener noreferrer">
+                  <img
+                    [src]="construirUrlEvidencia(ev.ruta_archivo)"
+                    [alt]="ev.nombre_original"
+                    style="width: 100%; max-height: 150px; object-fit: cover; border-radius: 4px; border: 1px solid #e5e7eb;"
+                  />
+                </a>
+              </ng-container>
+
+              <ng-template #enlaceDocumentoEv>
+                <a
+                  [href]="construirUrlEvidencia(ev.ruta_archivo)"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  class="as-btn-secondary"
+                  style="display: inline-block; text-decoration: none; font-size: 0.8rem;"
+                >
+                  Ver / Descargar documento
+                </a>
+              </ng-template>
+            </div>
+          </div>
         </div>
 
         <div class="as-form-grid">

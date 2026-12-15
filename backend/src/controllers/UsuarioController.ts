@@ -96,6 +96,62 @@ export class UsuarioController {
     }
   };
 
+  solicitarRecuperacionPassword = async (
+    req: Request,
+    res: Response
+  ): Promise<void> => {
+    try {
+      const body = (req.body ?? {}) as Record<string, unknown>;
+      const codigo = String(
+        body.codigo_empleado ?? body.codigoEmpleado ?? body.codigo ?? ""
+      ).trim();
+
+      const resultado =
+        await this.usuarioService.solicitarRecuperacionPassword(codigo);
+      res.status(200).json(resultado);
+    } catch (error) {
+      console.error("[UsuarioController.solicitarRecuperacionPassword]", error);
+      const mensaje =
+        error instanceof Error && error.message.trim().length > 0
+          ? error.message
+          : "Error al solicitar recuperación de contraseña";
+      res.status(400).json({ message: mensaje });
+    }
+  };
+
+  restablecerPassword = async (req: Request, res: Response): Promise<void> => {
+    try {
+      const body = (req.body ?? {}) as Record<string, unknown>;
+      const codigo = String(
+        body.codigo_empleado ?? body.codigoEmpleado ?? body.codigo ?? ""
+      ).trim();
+      const token = String(
+        body.token ?? body.codigo_verificacion ?? body.codigoVerificacion ?? ""
+      ).trim();
+      const nuevaPassword = String(
+        body.nueva_password ??
+          body.nuevaPassword ??
+          body.password ??
+          body.contrasena ??
+          ""
+      );
+
+      const resultado = await this.usuarioService.restablecerPassword(
+        codigo,
+        token,
+        nuevaPassword
+      );
+      res.status(200).json(resultado);
+    } catch (error) {
+      console.error("[UsuarioController.restablecerPassword]", error);
+      const mensaje =
+        error instanceof Error && error.message.trim().length > 0
+          ? error.message
+          : "Error al restablecer contraseña";
+      res.status(400).json({ message: mensaje });
+    }
+  };
+
   listar = async (_req: Request, res: Response): Promise<void> => {
     try {
       const usuarios = await this.usuarioService.listarUsuarios();
@@ -187,6 +243,31 @@ export class UsuarioController {
     }
   };
 
+  bloquear = async (req: Request, res: Response): Promise<void> => {
+    try {
+      const id = Number(req.params.id);
+      if (!Number.isInteger(id) || id <= 0) {
+        res.status(400).json({ message: "ID de usuario inválido" });
+        return;
+      }
+
+      const resultado = await this.usuarioService.eliminarUsuario(id);
+      res.status(200).json({
+        ...resultado,
+        bloqueado: true,
+        message: "Usuario bloqueado/desactivado correctamente",
+      });
+    } catch (error) {
+      console.error("[UsuarioController.bloquear]", error);
+      const mensaje =
+        error instanceof Error && error.message.trim().length > 0
+          ? error.message
+          : "Error al bloquear usuario";
+      const status = mensaje === "Usuario no encontrado" ? 404 : 500;
+      res.status(status).json({ message: mensaje });
+    }
+  };
+
   eliminar = async (req: Request, res: Response): Promise<void> => {
     try {
       const id = Number(req.params.id);
@@ -196,13 +277,17 @@ export class UsuarioController {
       }
 
       const resultado = await this.usuarioService.eliminarUsuario(id);
-      res.status(200).json(resultado);
+      res.status(200).json({
+        ...resultado,
+        bloqueado: true,
+        message: "Usuario bloqueado/desactivado correctamente",
+      });
     } catch (error) {
       console.error("[UsuarioController.eliminar]", error);
       const mensaje =
         error instanceof Error && error.message.trim().length > 0
           ? error.message
-          : "Error al eliminar usuario";
+          : "Error al bloquear usuario";
       const status = mensaje === "Usuario no encontrado" ? 404 : 500;
       res.status(status).json({ message: mensaje });
     }

@@ -8,6 +8,22 @@ export class EmpleadoController {
     this.empleadoService = empleadoService;
   }
 
+  siguienteCodigo = async (req: Request, res: Response): Promise<void> => {
+    try {
+      const lugar = String(req.query.lugar ?? "").trim();
+      const codigo = await this.empleadoService.obtenerSiguienteCodigo(
+        lugar || undefined
+      );
+      res.status(200).json({ codigo_empleado: codigo });
+    } catch (error) {
+      const mensaje =
+        error instanceof Error
+          ? error.message
+          : "Error al calcular el siguiente código de empleado";
+      res.status(500).json({ message: mensaje });
+    }
+  };
+
   listar = async (_req: Request, res: Response): Promise<void> => {
     try {
       const empleados = await this.empleadoService.listarEmpleados();
@@ -96,15 +112,21 @@ export class EmpleadoController {
   eliminarPorCodigo = async (req: Request, res: Response): Promise<void> => {
     try {
       const codigo = String(
-        req.params.codigo ?? req.query.codigo_empleado ?? req.body?.codigo_empleado ?? ""
+        req.params.codigo ??
+          req.query.codigo_empleado ??
+          req.body?.codigo_empleado ??
+          ""
       ).trim();
 
       if (!codigo) {
-        res.status(400).json({ message: "El código de empleado es obligatorio" });
+        res
+          .status(400)
+          .json({ message: "El código de empleado es obligatorio" });
         return;
       }
 
-      const resultado = await this.empleadoService.eliminarEmpleadoPorCodigo(codigo);
+      const resultado =
+        await this.empleadoService.eliminarEmpleadoPorCodigo(codigo);
       res.status(200).json(resultado);
     } catch (error) {
       const mensaje =
@@ -115,6 +137,7 @@ export class EmpleadoController {
       res.status(status).json({ message: mensaje });
     }
   };
+
   generarFiniquito = async (req: Request, res: Response): Promise<void> => {
     try {
       const id = Number(req.params.id);
@@ -137,7 +160,8 @@ export class EmpleadoController {
         error instanceof Error ? error.message : "Error al generar finiquito";
       let status = 500;
       if (mensaje === "Empleado no encontrado") status = 404;
-      else if (mensaje.includes("No se puede generar el finiquito")) status = 400;
+      else if (mensaje.includes("No se puede generar el finiquito"))
+        status = 400;
       res.status(status).json({ message: mensaje });
     }
   };

@@ -1,4 +1,9 @@
-import { Component, inject, ChangeDetectorRef } from '@angular/core';
+import {
+  Component,
+  inject,
+  ChangeDetectorRef,
+  type OnInit,
+} from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { FormsModule } from '@angular/forms';
 import { HttpClient } from '@angular/common/http';
@@ -7,6 +12,7 @@ import { Router, RouterLink } from '@angular/router';
 interface NuevoEmpleadoForm {
   codigo_empleado: string;
   nombre_completo: string;
+  correo: string;
   puesto: string;
   jefe_inmediato: string;
   lugar: string;
@@ -15,6 +21,10 @@ interface NuevoEmpleadoForm {
   estado: string;
   password: string;
   rol_id: number | null;
+}
+
+interface RespuestaSiguienteCodigo {
+  codigo_empleado?: string;
 }
 
 interface RespuestaEliminarCodigo {
@@ -31,11 +41,18 @@ interface RespuestaEliminarCodigo {
   templateUrl: './agregarempleado.html',
   styleUrl: './agregarempleado.css',
 })
-export class AgregarEmpleadoComponent {
+export class AgregarEmpleadoComponent implements OnInit {
   private readonly http = inject(HttpClient);
   private readonly cdr = inject(ChangeDetectorRef);
   private readonly router = inject(Router);
   private readonly apiUrl = 'http://localhost:3000/api';
+
+  readonly sedesDisponibles: string[] = [
+    'Oficina Central',
+    'Sucursal Chimaltenango',
+    'Sucursal Mazatenango',
+    'Sucursal Quetzaltenango',
+  ];
 
   private fechaHoy(): string {
     return new Date().toISOString().split('T')[0];
@@ -45,6 +62,7 @@ export class AgregarEmpleadoComponent {
     return {
       codigo_empleado: '',
       nombre_completo: '',
+      correo: '',
       puesto: '',
       jefe_inmediato: '',
       lugar: '',
@@ -58,6 +76,7 @@ export class AgregarEmpleadoComponent {
 
   empleado: NuevoEmpleadoForm = this.crearFormularioVacio();
 
+  cargandoCodigo = false;
   guardando = false;
   mensajeError = '';
   mensajeExito = '';
@@ -69,6 +88,45 @@ export class AgregarEmpleadoComponent {
   eliminando = false;
   mensajeEliminarError = '';
   mensajeEliminarExito = '';
+
+  ngOnInit(): void {
+    this.cargarSiguienteCodigo();
+  }
+
+  cargarSiguienteCodigo(lugar?: string): void {
+    const sede = String(lugar ?? this.empleado.lugar ?? '').trim();
+    const query = sede ? `?lugar=${encodeURIComponent(sede)}` : '';
+
+    this.cargandoCodigo = true;
+    this.http
+      .get<RespuestaSiguienteCodigo>(
+        `${this.apiUrl}/empleados/siguiente-codigo${query}`
+      )
+      .subscribe({
+        next: (resp) => {
+          this.cargandoCodigo = false;
+          if (resp?.codigo_empleado) {
+            this.empleado.codigo_empleado = String(resp.codigo_empleado);
+          }
+          this.cdr.detectChanges();
+        },
+        error: (err) => {
+          this.cargandoCodigo = false;
+          console.error('Error al obtener el código consecutivo:', err);
+          this.cdr.detectChanges();
+        },
+      });
+  }
+
+  onLugarChange(): void {
+    const sede = this.empleado.lugar.trim();
+    if (!sede) {
+      this.empleado.codigo_empleado = '';
+      this.cdr.detectChanges();
+      return;
+    }
+    this.cargarSiguienteCodigo(sede);
+  }
 
   buscarEmpleadoPorCodigo(): void {
     this.mensajeBuscarError = '';
@@ -92,13 +150,14 @@ export class AgregarEmpleadoComponent {
     if (
       !this.empleado.codigo_empleado.trim() ||
       !this.empleado.nombre_completo.trim() ||
+      !this.empleado.correo.trim() ||
       !this.empleado.puesto.trim() ||
       !this.empleado.lugar.trim() ||
       !this.empleado.fecha_ingreso.trim() ||
       !this.empleado.password.trim()
     ) {
       this.mensajeError =
-        'Completa código, nombre completo, puesto, sede/lugar, fecha de ingreso y contraseña.';
+        'Completa código, nombre completo, correo, puesto, sede/lugar, fecha de ingreso y contraseña.';
       this.cdr.detectChanges();
       return;
     }
@@ -106,6 +165,7 @@ export class AgregarEmpleadoComponent {
     const payload = {
       codigo_empleado: this.empleado.codigo_empleado.trim(),
       nombre_completo: this.empleado.nombre_completo.trim(),
+      correo: this.empleado.correo.trim().toLowerCase(),
       puesto: this.empleado.puesto.trim(),
       jefe_inmediato: this.empleado.jefe_inmediato.trim() || null,
       lugar: this.empleado.lugar.trim(),
@@ -116,6 +176,7 @@ export class AgregarEmpleadoComponent {
       rol_id: this.empleado.rol_id,
     };
 
+    const sedeGuardada = payload.lugar;
     this.guardando = true;
     this.cdr.detectChanges();
 
@@ -124,6 +185,8 @@ export class AgregarEmpleadoComponent {
         this.guardando = false;
         this.mensajeExito = 'Se guardaron los datos en la base de datos.';
         this.empleado = this.crearFormularioVacio();
+        this.empleado.lugar = sedeGuardada;
+        this.cargarSiguienteCodigo(sedeGuardada);
         this.cdr.detectChanges();
       },
       error: (err) => {
@@ -172,6 +235,7 @@ export class AgregarEmpleadoComponent {
             : `Fue eliminado el código ${codigoEliminado}.`;
 
           this.codigoEliminar = '';
+          this.cargarSiguienteCodigo();
           this.cdr.detectChanges();
         },
         error: (err) => {

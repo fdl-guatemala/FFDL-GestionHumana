@@ -11,6 +11,23 @@
       </div>
 
       <div class="pv-actions">
+        <ng-container *ngIf="esGestionHumana()">
+          <input
+            type="month"
+            aria-label="Mes de control de vacaciones"
+            [ngModel]="mesControlMensual()"
+            (ngModelChange)="mesControlMensual.set($event)"
+          />
+          <button
+            type="button"
+            class="pv-btn-yellow"
+            [disabled]="generandoExcelMensual()"
+            (click)="descargarExcelMensual()"
+          >
+            {{ generandoExcelMensual() ? 'Generando Excel...' : 'Generar Excel mensual' }}
+          </button>
+        </ng-container>
+
         <a routerLink="/home" class="pv-btn-outline">← Volver al Home</a>
         <a routerLink="/solicitarvacaciones" class="pv-btn-yellow">
           + Solicitar Vacaciones
@@ -32,7 +49,7 @@
         </div>
 
         <span class="pv-timeline-dates" *ngIf="solicitudSeleccionada() as sel">
-          Fechas: <strong>{{ sel.rango_o_fechas }}</strong> ({{ sel.dias_horas }})
+          Fechas: <strong>{{ formatearRangoOFechasDDMMAAAA(sel.rango_o_fechas) }}</strong> ({{ sel.dias_horas }})
         </span>
       </div>
 
@@ -70,14 +87,27 @@
             <span class="pv-ficha-kicker">Expediente de solicitud</span>
             <h3 class="pv-ficha-title">Datos de la ficha · Solicitud #{{ det.id }}</h3>
           </div>
-          <span
-            class="pv-badge"
-            [class.is-approved]="det.estado === 'Aprobada'"
-            [class.is-rejected]="det.estado === 'Rechazada'"
-            [class.is-pending]="det.estado === 'Pendiente' || det.estado === 'En revisión'"
-          >
-            {{ det.estado }}
-          </span>
+
+          <div class="pv-actions" style="gap: 10px; align-items: center; flex-wrap: wrap;">
+            <button
+              *ngIf="puedeAbrirCarpeta(det)"
+              type="button"
+              class="pv-btn-yellow"
+              [disabled]="descargandoCarpeta()"
+              (click)="abrirCarpetaSolicitud(det)"
+            >
+              {{ descargandoCarpeta() ? 'Generando carpeta...' : 'Abrir carpeta' }}
+            </button>
+
+            <span
+              class="pv-badge"
+              [class.is-approved]="det.estado === 'Aprobada'"
+              [class.is-rejected]="det.estado === 'Rechazada'"
+              [class.is-pending]="det.estado === 'Pendiente' || det.estado === 'En revisión'"
+            >
+              {{ det.estado }}
+            </span>
+          </div>
         </div>
 
         <div class="pv-ficha-grid">
@@ -93,12 +123,12 @@
 
           <div class="pv-ficha-item">
             <span class="pv-ficha-label">Fecha de solicitud</span>
-            <strong class="pv-ficha-value">{{ det.fecha_solicitud || '—' }}</strong>
+            <strong class="pv-ficha-value">{{ formatearFechaDDMMAAAA(det.fecha_solicitud) || '—' }}</strong>
           </div>
 
           <div class="pv-ficha-item">
             <span class="pv-ficha-label">Fecha(s) de ausencia</span>
-            <strong class="pv-ficha-value">{{ det.rango_o_fechas || '—' }}</strong>
+            <strong class="pv-ficha-value">{{ formatearRangoOFechasDDMMAAAA(det.rango_o_fechas) || '—' }}</strong>
           </div>
 
           <div class="pv-ficha-item">
@@ -107,7 +137,7 @@
           </div>
 
           <div class="pv-ficha-item">
-            <span class="pv-ficha-label">Motivo</span>
+            <span class="pv-ficha-label">Motivo de ausencia</span>
             <strong class="pv-ficha-value">{{ det.motivo || '—' }}</strong>
           </div>
 
@@ -117,8 +147,14 @@
           </div>
 
           <div class="pv-ficha-item">
-            <span class="pv-ficha-label">Evidencia del colaborador</span>
-            <strong class="pv-ficha-value">{{ det.estado_evidencia || 'Pendiente' }}</strong>
+            <span class="pv-ficha-label">Evidencia / Constancia</span>
+            <strong class="pv-ficha-value">
+              {{
+                det.estado_evidencia === 'Aprobada' || det.evidencia_aprobada
+                  ? 'Aprobada'
+                  : det.estado_evidencia || det.estado_constancia || 'Pendiente'
+              }}
+            </strong>
           </div>
 
           <div class="pv-ficha-item">
@@ -132,30 +168,42 @@
             <div>
               <h4 class="pv-evidencia-heading">Paso 3 · Evidencia del colaborador</h4>
               <p class="pv-evidencia-desc">
-                Sube tu documento de soporte o agrega enlace/comentarios, o confirma si no aplica, para enviar la solicitud a Gestión Humana.
+                Sube una o varias constancias (foto o PDF) o agrega enlace/comentarios, o confirma si no aplica, para enviar la solicitud a Gestión Humana.
               </p>
             </div>
 
-            <button
-              type="button"
-              class="pv-btn-yellow"
-              (click)="alternarPanelEvidencia()"
-            >
-              {{ mostrarPanelEvidencia() ? 'Ocultar formulario' : 'Enviar evidencia a Gestión Humana' }}
-            </button>
+            <div class="pv-actions" style="gap: 10px; flex-wrap: wrap;">
+              <button
+                type="button"
+                class="pv-btn-yellow"
+                (click)="alternarPanelEvidencia()"
+              >
+                {{ mostrarPanelEvidencia() ? 'Ocultar formulario' : 'Enviar evidencia a Gestión Humana' }}
+              </button>
+
+              <button
+                *ngIf="esGestionHumana()"
+                type="button"
+                class="pv-btn-outline"
+                (click)="aprobarEvidencia()"
+              >
+                Aprobar evidencia
+              </button>
+            </div>
           </div>
 
           <div *ngIf="mostrarPanelEvidencia()" class="pv-evidencia-form">
             <div class="pv-campo">
-              <label for="evidenciaArchivo">Subir documento de soporte (PDF, imagen o documento · máx. 3 MB)</label>
+              <label for="evidenciaArchivo">Subir constancia(s) o evidencia(s) (PDF o imagen · hasta 6 archivos · máx. 5 MB c/u)</label>
               <input
                 id="evidenciaArchivo"
                 type="file"
-                accept=".pdf,.png,.jpg,.jpeg,.webp,.doc,.docx"
+                accept=".pdf,.png,.jpg,.jpeg,.webp,image/jpeg,image/png,image/webp,application/pdf"
+                multiple
                 (change)="onArchivoEvidenciaSeleccionado($event)"
               />
               <small *ngIf="evidenciaArchivoNombre" class="pv-archivo-ok">
-                Documento listo: <strong>{{ evidenciaArchivoNombre }}</strong>
+                Archivos listos ({{ evidenciaArchivos.length || 1 }}): <strong>{{ evidenciaArchivoNombre }}</strong>
               </small>
             </div>
 
@@ -166,7 +214,7 @@
                   id="evidenciaNombre"
                   type="text"
                   [(ngModel)]="evidenciaNombre"
-                  placeholder="Ej. Constancia_medica.pdf o comprobante"
+                  placeholder="Ej. Constancia_IGSS.pdf o cita médica"
                 />
               </div>
 
@@ -228,6 +276,15 @@
             <strong>Colaborador:</strong> {{ det.nombre_colaborador }}
             <span *ngIf="det.jefe_inmediato">
               · <strong>Jefe inmediato:</strong> {{ det.jefe_inmediato }}
+            </span>
+          </p>
+          <p>
+            <strong>Motivo de ausencia:</strong> {{ det.motivo || '—' }}
+            <span *ngIf="det.rango_o_fechas">
+              · <strong>Fecha(s):</strong> {{ formatearRangoOFechasDDMMAAAA(det.rango_o_fechas) }}
+            </span>
+            <span *ngIf="det.dias_horas">
+              ({{ det.dias_horas }})
             </span>
           </p>
 
@@ -399,9 +456,10 @@
             <tr
               *ngFor="let item of solicitudesFiltradas()"
               [class.is-selected-row]="solicitudSeleccionada()?.id === item.id"
+              (click)="seleccionarSolicitud(item)"
             >
-              <td>{{ item.fecha_solicitud }}</td>
-              <td>{{ item.rango_o_fechas }}</td>
+              <td>{{ formatearFechaDDMMAAAA(item.fecha_solicitud) }}</td>
+              <td>{{ formatearRangoOFechasDDMMAAAA(item.rango_o_fechas) }}</td>
               <td><strong>{{ item.dias_horas }}</strong></td>
               <td>{{ item.motivo }}</td>
               <td>
@@ -418,7 +476,7 @@
                 <button
                   type="button"
                   class="pv-btn-detail"
-                  (click)="seleccionarSolicitud(item)"
+                  (click)="$event.stopPropagation(); seleccionarSolicitud(item)"
                 >
                   Ver línea de tiempo
                 </button>

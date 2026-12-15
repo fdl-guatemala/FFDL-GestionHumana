@@ -6,6 +6,18 @@ import { RouterLink } from "@angular/router";
 import { catchError, of } from "rxjs";
 import { AuthService } from "../../core/services/auth.services";
 
+export interface EvidenciaAdjuntaSolicitud {
+  id?: number;
+  registro_vacacion_id?: number;
+  empleado_id?: number;
+  nombre_original: string;
+  ruta_archivo: string;
+  tipo_mime: string;
+  tamano_bytes?: number;
+  observacion?: string | null;
+  creado_en?: string;
+}
+
 export interface SolicitudAprobacionItem {
   id: number | string;
   codigo_empleado?: string;
@@ -22,6 +34,7 @@ export interface SolicitudAprobacionItem {
   evidencia_nombre?: string;
   evidencia_url?: string;
   evidencia_base64?: string;
+  evidencias?: EvidenciaAdjuntaSolicitud[];
   estado_jefe: "Pendiente" | "Aprobado" | "Rechazado";
   estado_evidencia: "Pendiente" | "Enviada";
   estado_gh: "Pendiente" | "Aprobado" | "Rechazado";
@@ -56,7 +69,7 @@ const JERARQUIA_EMPLEADOS: RegistroJerarquia[] = [
     jefeInmediato: "Gerson Abel Cruz Ruche",
   },
   {
-    nombre: "Iliana Siomara Salazar Galindo de Albízures",
+    nombre: "Iliana Siomara Salazar Galindo",
     puesto: "Gerente de Gestión Humana",
     jefeInmediato: "Gloria Esperanza del Carmen Zarazúa Sesam",
   },
@@ -68,7 +81,7 @@ const JERARQUIA_EMPLEADOS: RegistroJerarquia[] = [
   {
     nombre: "Claudia Marivel Boror Ticún",
     puesto: "Oficial de Gestión Humana",
-    jefeInmediato: "Iliana Siomara Salazar Galindo de Albízures",
+    jefeInmediato: "Iliana Siomara Salazar Galindo",
   },
   {
     nombre: "Rosa Andrea Pellecer",
@@ -108,7 +121,7 @@ const JERARQUIA_EMPLEADOS: RegistroJerarquia[] = [
   {
     nombre: "María Fernanda Siquibache Hernandez",
     puesto: "Oficial de Atención al Cliente",
-    jefeInmediato: "Iliana Siomara Salazar Galindo de Albízures",
+    jefeInmediato: "Iliana Siomara Salazar Galindo",
   },
   {
     nombre: "Carlos Xol Chub",
@@ -244,11 +257,15 @@ export class AprobarSolicitudesComponent implements OnInit {
   private readonly http = inject(HttpClient);
 
   private readonly apiBaseUrl = "http://localhost:3000/api";
+  private readonly hostBaseUrl = "http://localhost:3000";
   readonly usuario = this.authService.usuarioActual;
 
   readonly solicitudes = signal<SolicitudAprobacionItem[]>([]);
+  readonly evidenciasFicha = signal<EvidenciaAdjuntaSolicitud[]>([]);
+  readonly cargandoEvidencias = signal<boolean>(false);
   readonly cargando = signal<boolean>(false);
   readonly procesando = signal<boolean>(false);
+  readonly exportandoReporte = signal<boolean>(false);
   readonly solicitudEnFicha = signal<SolicitudAprobacionItem | null>(null);
   readonly mostrarCuadroRechazo = signal<boolean>(false);
   readonly mensajeExito = signal<string>("");
@@ -267,6 +284,14 @@ export class AprobarSolicitudesComponent implements OnInit {
       .replace(/\s+/g, " ")
       .trim()
       .toLowerCase();
+  }
+
+  private limpiarNombreJefe(nombre?: string | null): string {
+    if (!nombre) return "";
+    return String(nombre)
+      .replace(/\s+de\s+alb[ií]zures\b/gi, "")
+      .replace(/\s+/g, " ")
+      .trim();
   }
 
   private extraerCandidatosUsuario(): Record<string, unknown>[] {
@@ -397,6 +422,118 @@ export class AprobarSolicitudesComponent implements OnInit {
     this.cargarSolicitudes();
   }
 
+  formatearFechaDDMMAAAA(fecha?: string | Date | null): string {
+    if (!fecha) return "—";
+
+    if (fecha instanceof Date && !Number.isNaN(fecha.getTime())) {
+      const dia = String(fecha.getUTCDate()).padStart(2, "0");
+      const mes = String(fecha.getUTCMonth() + 1).padStart(2, "0");
+      const anio = fecha.getUTCFullYear();
+      return `${dia}/${mes}/${anio}`;
+    }
+
+    const texto = String(fecha).trim();
+    if (!texto) return "—";
+
+    if (/^\d{2}\/\d{2}\/\d{4}$/.test(texto)) {
+      return texto;
+    }
+
+    const matchISO = texto.match(/^(\d{4})-(\d{2})-(\d{2})/);
+    if (matchISO) {
+      const [, anio, mes, dia] = matchISO;
+      return `${dia}/${mes}/${anio}`;
+    }
+
+    return texto;
+  }
+
+  formatearRangoOFechasDDMMAAAA(rango?: string | null): string {
+    if (!rango) return "—";
+    const texto = String(rango).trim();
+    if (!texto) return "—";
+
+    return texto.replace(
+      /\b(\d{4})-(\d{2})-(\d{2})\b/g,
+      (_match, anio: string, mes: string, dia: string) => `${dia}/${mes}/${anio}`
+    );
+  }
+
+  generarReporteExcel(): void {
+    if (!this.esRrhh() || this.exportandoReporte()) return;
+
+    this.exportandoReporte.set(true);
+    this.mensajeError.set("");
+    this.mensajeExito.set("");
+
+    const rolCandidato = String(
+      this.extraerCandidatosUsuario()
+        .map(
+          (u) =>
+            u["rol"] ??
+            u["rol_tipo"] ??
+            u["tipo_usuario"] ??
+            u["puesto"] ??
+            ""
+        )
+        .find((v) => String(v).trim() !== "") ?? "GESTION_HUMANA"
+    ).trim();
+
+    this.http
+      .get(`${this.apiBaseUrl}/vacaciones/reporte-mensual`, {
+        headers: {
+          "x-user-rol": rolCandidato || "GESTION_HUMANA",
+        },
+        responseType: "blob",
+        observe: "response",
+      })
+      .subscribe({
+        next: (response) => {
+          try {
+            const blob = response.body;
+            if (!blob || blob.size === 0) {
+              throw new Error("El archivo recibido está vacío.");
+            }
+
+            const disposition = response.headers.get("content-disposition") || "";
+            const matchNombre = disposition.match(/filename="?([^";]+)"?/i);
+            const hoy = new Date();
+            const fechaFallback = `${String(hoy.getDate()).padStart(2, "0")}-${String(
+              hoy.getMonth() + 1
+            ).padStart(2, "0")}-${hoy.getFullYear()}`;
+            const nombreArchivo =
+              matchNombre?.[1]?.trim() ||
+              `Control_Vacaciones_${fechaFallback}.xlsx`;
+
+            const url = URL.createObjectURL(blob);
+            const enlace = document.createElement("a");
+            enlace.href = url;
+            enlace.download = nombreArchivo;
+            document.body.appendChild(enlace);
+            enlace.click();
+            document.body.removeChild(enlace);
+
+            setTimeout(() => URL.revokeObjectURL(url), 1500);
+            this.mensajeExito.set(
+              `Reporte "${nombreArchivo}" descargado correctamente.`
+            );
+          } catch {
+            this.mensajeError.set(
+              "Ocurrió un error al descargar el reporte de Excel."
+            );
+          } finally {
+            this.exportandoReporte.set(false);
+          }
+        },
+        error: () => {
+          this.exportandoReporte.set(false);
+          this.mensajeError.set(
+            "No se pudo descargar el reporte mensual de vacaciones desde el servidor."
+          );
+        },
+      });
+  }
+
   private buscarRegistroJerarquia(nombreColabNorm: string): RegistroJerarquia | undefined {
     if (!nombreColabNorm) return undefined;
 
@@ -436,13 +573,13 @@ export class AprobarSolicitudesComponent implements OnInit {
     if (match) {
       if (match.directoARrhh) {
         return {
-          jefe: jefeBackend || "Gloria Esperanza del Carmen Zarazúa Sesam",
+          jefe: this.limpiarNombreJefe(jefeBackend) || "Gloria Esperanza del Carmen Zarazúa Sesam",
           puesto: match.puesto,
           directoARrhh: true,
         };
       }
       return {
-        jefe: jefeBackend || match.jefeInmediato,
+        jefe: this.limpiarNombreJefe(jefeBackend) || match.jefeInmediato,
         puesto: match.puesto,
         directoARrhh: false,
       };
@@ -453,14 +590,14 @@ export class AprobarSolicitudesComponent implements OnInit {
       (nombreColabNorm.includes("eva") && nombreColabNorm.includes("maritza"))
     ) {
       return {
-        jefe: jefeBackend || "Gloria Esperanza del Carmen Zarazúa Sesam",
+        jefe: this.limpiarNombreJefe(jefeBackend) || "Gloria Esperanza del Carmen Zarazúa Sesam",
         puesto: "Jefe de Operaciones",
         directoARrhh: false,
       };
     }
 
     return {
-      jefe: jefeBackend,
+      jefe: this.limpiarNombreJefe(jefeBackend),
       puesto: "",
       directoARrhh: false,
     };
@@ -549,26 +686,15 @@ export class AprobarSolicitudesComponent implements OnInit {
   }
 
   private extraerDataUrlDesdeTexto(texto: string): string {
-    const match = texto.match(/data:[a-zA-Z0-9.+-]+\/[a-zA-Z0-9.+-]+;base64,[A-Za-z0-9+/=]+/);
+    const match = texto.match(
+      /data:[a-zA-Z0-9.+-]+\/[a-zA-Z0-9.+-]+;base64,[A-Za-z0-9+/=]+/
+    );
     return match ? match[0] : "";
   }
 
   private extraerNombreEvidenciaDesdeTexto(texto: string): string {
     const match = texto.match(/Evidencia:\s*([^\n|]+)/i);
     return match ? match[1].trim() : "";
-  }
-
-  private obtenerMimeDesdeNombre(nombreArchivo: string): string {
-    const lower = nombreArchivo.toLowerCase();
-    if (lower.endsWith(".pdf")) return "application/pdf";
-    if (lower.endsWith(".png")) return "image/png";
-    if (lower.endsWith(".jpg") || lower.endsWith(".jpeg")) return "image/jpeg";
-    if (lower.endsWith(".webp")) return "image/webp";
-    if (lower.endsWith(".doc")) return "application/msword";
-    if (lower.endsWith(".docx")) {
-      return "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
-    }
-    return "application/octet-stream";
   }
 
   private normalizarSolicitud(raw: any): SolicitudAprobacionItem {
@@ -581,17 +707,19 @@ export class AprobarSolicitudesComponent implements OnInit {
 
     const idResuelto = raw?.id ?? raw?.solicitud_id;
 
-    const jefeBackend = String(
-      raw?.jefe_inmediato ??
-        raw?.nombre_jefe_inmediato ??
-        raw?.jefe ??
-        raw?.nombre_jefe ??
-        raw?.jefeInmediato ??
-        raw?.nombreJefe ??
-        raw?.encargado ??
-        raw?.supervisor ??
-        ""
-    ).trim();
+    const jefeBackend = this.limpiarNombreJefe(
+      String(
+        raw?.jefe_inmediato ??
+          raw?.nombre_jefe_inmediato ??
+          raw?.jefe ??
+          raw?.nombre_jefe ??
+          raw?.jefeInmediato ??
+          raw?.nombreJefe ??
+          raw?.encargado ??
+          raw?.supervisor ??
+          ""
+      ).trim()
+    );
 
     const codigoEmp = String(raw?.codigo_empleado ?? raw?.empleado_id ?? "").trim();
     const nombreColaboradorResuelto =
@@ -624,6 +752,7 @@ export class AprobarSolicitudesComponent implements OnInit {
     const evidenciaEnviada =
       ghAprobado ||
       Boolean(raw?.evidencia_enviada) ||
+      estadoRaw.toLowerCase() === "cargada" ||
       lineaEtapa === "PENDIENTE_GH" ||
       lineaEtapa === "GESTION_HUMANA";
 
@@ -689,6 +818,14 @@ export class AprobarSolicitudesComponent implements OnInit {
         ""
     ).trim();
 
+    const fechaSolicitudLimpia = this.formatearFechaDDMMAAAA(
+      raw?.fecha_solicitud ?? raw?.fecha_disfrute ?? ""
+    );
+
+    const rangoRaw =
+      raw?.rango_o_fechas ??
+      (raw?.fecha_disfrute ? String(raw.fecha_disfrute).slice(0, 10) : "");
+
     return {
       id: idResuelto,
       codigo_empleado: codigoEmp,
@@ -696,15 +833,10 @@ export class AprobarSolicitudesComponent implements OnInit {
       nombre_colaborador: nombreColaboradorResuelto,
       cargo: raw?.cargo ?? raw?.puesto ?? jerarquia.puesto,
       sucursal: raw?.sucursal ?? raw?.lugar ?? "",
-      jefe_inmediato: jerarquia.jefe,
+      jefe_inmediato: this.limpiarNombreJefe(jerarquia.jefe),
       directo_a_rrhh: jerarquia.directoARrhh,
-      fecha_solicitud: String(raw?.fecha_solicitud ?? raw?.fecha_disfrute ?? "").slice(
-        0,
-        10
-      ),
-      rango_o_fechas:
-        raw?.rango_o_fechas ??
-        (raw?.fecha_disfrute ? String(raw.fecha_disfrute).slice(0, 10) : ""),
+      fecha_solicitud: fechaSolicitudLimpia,
+      rango_o_fechas: this.formatearRangoOFechasDDMMAAAA(rangoRaw),
       dias_horas:
         raw?.dias_horas ??
         (raw?.dias_tomados !== undefined ? `${raw.dias_tomados} día(s)` : ""),
@@ -712,6 +844,7 @@ export class AprobarSolicitudesComponent implements OnInit {
       evidencia_nombre: evidenciaNombre,
       evidencia_url: evidenciaUrl,
       evidencia_base64: evidenciaBase64,
+      evidencias: Array.isArray(raw?.evidencias) ? raw.evidencias : [],
       estado_jefe: estadoJefe,
       estado_evidencia: estadoEvidencia,
       estado_gh: estadoGh,
@@ -722,62 +855,218 @@ export class AprobarSolicitudesComponent implements OnInit {
     };
   }
 
-  tieneEvidenciaDescargable(item: SolicitudAprobacionItem | null): boolean {
-    if (!item) return false;
-    return Boolean(
-      (item.evidencia_base64 && item.evidencia_base64.trim().length > 0) ||
-        (item.evidencia_url && item.evidencia_url.trim().length > 0)
+  construirUrlEvidencia(rutaArchivo: string): string {
+    if (!rutaArchivo) return "";
+    if (
+      rutaArchivo.startsWith("http://") ||
+      rutaArchivo.startsWith("https://") ||
+      rutaArchivo.startsWith("data:")
+    ) {
+      return rutaArchivo;
+    }
+    const normalizada = rutaArchivo.startsWith("/")
+      ? rutaArchivo
+      : `/${rutaArchivo}`;
+    return `${this.hostBaseUrl}${normalizada}`;
+  }
+
+  esImagenEvidencia(tipoMime: string | undefined, nombre: string | undefined): boolean {
+    const mime = (tipoMime || "").toLowerCase();
+    if (mime.startsWith("image/")) return true;
+    return /\.(png|jpe?g|webp|gif)$/i.test(nombre || "");
+  }
+
+  tieneEvidenciaDescargable(ficha: SolicitudAprobacionItem): boolean {
+    return Boolean(ficha.evidencia_url || ficha.evidencia_base64);
+  }
+
+  descargarEvidencia(ficha: SolicitudAprobacionItem): void {
+    const origen =
+      ficha.evidencia_base64 || this.construirUrlEvidencia(ficha.evidencia_url || "");
+    if (!origen) return;
+
+    const enlace = document.createElement("a");
+    enlace.href = origen;
+    enlace.download = ficha.evidencia_nombre || `evidencia_solicitud_${ficha.id}`;
+    enlace.target = "_blank";
+    enlace.rel = "noopener noreferrer";
+    document.body.appendChild(enlace);
+    enlace.click();
+    document.body.removeChild(enlace);
+  }
+
+  cargarEvidenciasDeSolicitud(idNum: number): void {
+    this.cargandoEvidencias.set(true);
+    this.http
+      .get<any>(`${this.apiBaseUrl}/vacaciones/${idNum}/evidencias`)
+      .pipe(catchError(() => of({ evidencias: [] })))
+      .subscribe((res) => {
+        const lista = Array.isArray(res?.evidencias)
+          ? res.evidencias
+          : Array.isArray(res?.data)
+            ? res.data
+            : Array.isArray(res)
+              ? res
+              : [];
+        this.evidenciasFicha.set(lista);
+        this.cargandoEvidencias.set(false);
+      });
+  }
+
+  abrirFicha(sol: SolicitudAprobacionItem): void {
+    this.mensajeError.set("");
+    this.mensajeExito.set("");
+    this.solicitudEnFicha.set(sol);
+    this.mostrarCuadroRechazo.set(false);
+    this.motivoRechazoTexto = "";
+    this.observacionesTexto = sol.observaciones || "";
+    if (!this.firmaTexto.trim()) {
+      this.firmaTexto = this.nombreUsuario();
+    }
+    this.evidenciasFicha.set(Array.isArray(sol.evidencias) ? sol.evidencias : []);
+
+    const idNum = Number(sol.id);
+    if (Number.isFinite(idNum) && idNum > 0) {
+      this.cargarEvidenciasDeSolicitud(idNum);
+    }
+  }
+
+  cerrarFicha(): void {
+    this.solicitudEnFicha.set(null);
+    this.evidenciasFicha.set([]);
+    this.mostrarCuadroRechazo.set(false);
+    this.motivoRechazoTexto = "";
+  }
+
+  alternarCuadroRechazo(): void {
+    this.mensajeError.set("");
+    const siguienteEstado = !this.mostrarCuadroRechazo();
+    this.mostrarCuadroRechazo.set(siguienteEstado);
+    if (!siguienteEstado) {
+      this.motivoRechazoTexto = "";
+    }
+  }
+
+  esEtapaGestionHumana(ficha: SolicitudAprobacionItem): boolean {
+    return (
+      Boolean(ficha.directo_a_rrhh) ||
+      (ficha.estado_jefe === "Aprobado" && ficha.estado_evidencia === "Enviada") ||
+      ficha.estado === "En revisión"
     );
   }
 
-  descargarEvidencia(item: SolicitudAprobacionItem | null): void {
-    if (!item) return;
+  aprobarYEnviarAGestionHumana(): void {
+    const ficha = this.solicitudEnFicha();
+    if (!ficha || this.procesando()) return;
 
     this.mensajeError.set("");
-    const nombreArchivo =
-      item.evidencia_nombre?.trim() || `Evidencia_Solicitud_${item.id}`;
+    this.mensajeExito.set("");
 
-    if (item.evidencia_base64 && item.evidencia_base64.trim().length > 0) {
-      try {
-        const rawBase64 = item.evidencia_base64.trim();
-        const mimeMatch = rawBase64.match(/^data:([^;]+);base64,(.+)$/s);
-        const mime = mimeMatch?.[1] || this.obtenerMimeDesdeNombre(nombreArchivo);
-        const base64Limpio = (mimeMatch?.[2] || rawBase64).replace(/\s+/g, "");
+    const firmaFinal = this.firmaTexto.trim() || this.nombreUsuario();
+    const obsFinal = this.observacionesTexto.trim();
+    const etapaGh = this.esEtapaGestionHumana(ficha);
 
-        const byteCharacters = atob(base64Limpio);
-        const byteNumbers = new Array(byteCharacters.length);
-        for (let i = 0; i < byteCharacters.length; i++) {
-          byteNumbers[i] = byteCharacters.charCodeAt(i);
+    const payload = etapaGh
+      ? {
+          accion: "aprobar_gh",
+          estado: "Aprobada",
+          estado_gh: "Aprobado",
+          estado_jefe: "Aprobado",
+          firma_gh: firmaFinal,
+          aprobado_por_gh: firmaFinal,
+          observaciones: obsFinal,
         }
-        const byteArray = new Uint8Array(byteNumbers);
-        const blob = new Blob([byteArray], { type: mime });
-        const objectUrl = URL.createObjectURL(blob);
+      : {
+          accion: "aprobar_jefe",
+          estado: "En revisión",
+          estado_jefe: "Aprobado",
+          firma_jefe: firmaFinal,
+          aprobado_por_jefe: firmaFinal,
+          observaciones: obsFinal,
+        };
 
-        const link = document.createElement("a");
-        link.href = objectUrl;
-        link.download = nombreArchivo;
-        document.body.appendChild(link);
-        link.click();
-        document.body.removeChild(link);
+    this.procesando.set(true);
+    this.http
+      .put<any>(`${this.apiBaseUrl}/vacaciones/${ficha.id}/aprobar`, payload)
+      .pipe(
+        catchError(() =>
+          this.http.patch<any>(`${this.apiBaseUrl}/vacaciones/${ficha.id}`, payload)
+        )
+      )
+      .subscribe({
+        next: () => {
+          this.procesando.set(false);
+          this.mensajeExito.set(
+            etapaGh
+              ? `Solicitud #${ficha.id} aprobada y finalizada en Gestión Humana.`
+              : `Solicitud #${ficha.id} firmada, aprobada y enviada a Gestión Humana.`
+          );
+          this.cerrarFicha();
+          this.cargarSolicitudes();
+        },
+        error: (err) => {
+          this.procesando.set(false);
+          this.mensajeError.set(
+            err?.error?.message ||
+              err?.error?.error ||
+              "No se pudo procesar la aprobación de la solicitud."
+          );
+        },
+      });
+  }
 
-        setTimeout(() => URL.revokeObjectURL(objectUrl), 1500);
-        return;
-      } catch {
-        this.mensajeError.set(
-          "No se pudo decodificar el archivo adjunto de la evidencia."
-        );
-        return;
-      }
-    }
+  confirmarRechazo(): void {
+    const ficha = this.solicitudEnFicha();
+    if (!ficha || this.procesando()) return;
 
-    if (item.evidencia_url && item.evidencia_url.trim().length > 0) {
-      window.open(item.evidencia_url.trim(), "_blank", "noopener,noreferrer");
+    const motivoRechazo = this.motivoRechazoTexto.trim();
+    if (!motivoRechazo) {
+      this.mensajeError.set("Escribe el motivo del rechazo antes de confirmar.");
       return;
     }
 
-    this.mensajeError.set(
-      "Esta solicitud no tiene un archivo adjunto o enlace descargable registrado en el servidor."
-    );
+    this.mensajeError.set("");
+    this.mensajeExito.set("");
+
+    const firmaFinal = this.firmaTexto.trim() || this.nombreUsuario();
+    const obsFinal = this.observacionesTexto.trim();
+    const etapaGh = this.esEtapaGestionHumana(ficha);
+
+    const payload = {
+      accion: etapaGh ? "rechazar_gh" : "rechazar_jefe",
+      estado: "Rechazada",
+      estado_jefe: etapaGh ? ficha.estado_jefe : "Rechazado",
+      estado_gh: etapaGh ? "Rechazado" : ficha.estado_gh,
+      motivo_rechazo: motivoRechazo,
+      rechazado_por: firmaFinal,
+      firma_rechazo: firmaFinal,
+      observaciones: obsFinal || motivoRechazo,
+    };
+
+    this.procesando.set(true);
+    this.http
+      .put<any>(`${this.apiBaseUrl}/vacaciones/${ficha.id}/rechazar`, payload)
+      .pipe(
+        catchError(() =>
+          this.http.patch<any>(`${this.apiBaseUrl}/vacaciones/${ficha.id}`, payload)
+        )
+      )
+      .subscribe({
+        next: () => {
+          this.procesando.set(false);
+          this.mensajeExito.set(`Solicitud #${ficha.id} rechazada correctamente.`);
+          this.cerrarFicha();
+          this.cargarSolicitudes();
+        },
+        error: (err) => {
+          this.procesando.set(false);
+          this.mensajeError.set(
+            err?.error?.message ||
+              err?.error?.error ||
+              "No se pudo registrar el rechazo de la solicitud."
+          );
+        },
+      });
   }
 
   cargarSolicitudes(): void {
@@ -787,205 +1076,25 @@ export class AprobarSolicitudesComponent implements OnInit {
     this.http
       .get<any>(`${this.apiBaseUrl}/vacaciones`)
       .pipe(catchError(() => of([])))
-      .subscribe({
-        next: (res) => {
-          const rawLista = Array.isArray(res)
-            ? res
-            : Array.isArray(res?.data)
-              ? res.data
-              : Array.isArray(res?.registros)
-                ? res.registros
-                : Array.isArray(res?.solicitudes)
-                  ? res.solicitudes
-                  : [];
+      .subscribe((res) => {
+        const lista = Array.isArray(res)
+          ? res
+          : Array.isArray(res?.data)
+            ? res.data
+            : Array.isArray(res?.registros)
+              ? res.registros
+              : Array.isArray(res?.solicitudes)
+                ? res.solicitudes
+                : [];
 
-          const filtradas = rawLista
-            .map((r: any) => this.normalizarSolicitud(r))
-            .filter((item: SolicitudAprobacionItem) =>
-              this.correspondeAlAprobadorActual(item)
-            );
-
-          this.solicitudes.set(filtradas);
-          this.cargando.set(false);
-        },
-        error: () => {
-          this.cargando.set(false);
-          this.mensajeError.set("No se pudieron cargar las solicitudes.");
-        },
-      });
-  }
-
-  abrirFicha(item: SolicitudAprobacionItem): void {
-    this.solicitudEnFicha.set(item);
-    this.mostrarCuadroRechazo.set(false);
-    this.motivoRechazoTexto = item.motivo_rechazo ?? "";
-    this.mensajeExito.set("");
-    this.mensajeError.set("");
-    this.firmaTexto = this.nombreUsuario();
-    this.observacionesTexto = item.observaciones ?? "";
-
-    const idNum = Number(item.id);
-    if (Number.isInteger(idNum) && idNum > 0) {
-      this.http
-        .get<any>(`${this.apiBaseUrl}/vacaciones/${idNum}`)
-        .pipe(catchError(() => of(null)))
-        .subscribe((detalle) => {
-          const rawDet = detalle?.data ?? detalle?.registro ?? detalle;
-          if (rawDet && typeof rawDet === "object") {
-            const normalizadaDet = this.normalizarSolicitud({
-              ...rawDet,
-              id: rawDet.id ?? rawDet.solicitud_id ?? item.id,
-            });
-            const fusionada: SolicitudAprobacionItem = {
-              ...item,
-              ...normalizadaDet,
-              evidencia_base64:
-                normalizadaDet.evidencia_base64 || item.evidencia_base64,
-              evidencia_url: normalizadaDet.evidencia_url || item.evidencia_url,
-              evidencia_nombre:
-                normalizadaDet.evidencia_nombre || item.evidencia_nombre,
-            };
-            this.solicitudEnFicha.set(fusionada);
-          }
-        });
-    }
-  }
-
-  cerrarFicha(): void {
-    this.solicitudEnFicha.set(null);
-    this.mostrarCuadroRechazo.set(false);
-    this.motivoRechazoTexto = "";
-  }
-
-  alternarCuadroRechazo(): void {
-    this.mensajeError.set("");
-    this.mostrarCuadroRechazo.update((v) => !v);
-  }
-
-  esEtapaGestionHumana(item: SolicitudAprobacionItem | null): boolean {
-    if (!item) return false;
-    return (
-      this.esRrhh() &&
-      item.estado_jefe === "Aprobado" &&
-      item.estado_evidencia === "Enviada"
-    );
-  }
-
-  aprobarYEnviarAGestionHumana(): void {
-    const actual = this.solicitudEnFicha();
-    const id = Number(actual?.id ?? 0);
-    if (!actual || !id) return;
-
-    const esGh = this.esEtapaGestionHumana(actual);
-
-    if (!esGh && actual.estado_jefe === "Aprobado" && actual.estado_evidencia !== "Enviada") {
-      this.mensajeError.set(
-        "Esta solicitud ya fue aprobada por el jefe inmediato y está en espera de la evidencia del colaborador antes de Gestión Humana."
-      );
-      return;
-    }
-
-    const endpoint = esGh
-      ? `${this.apiBaseUrl}/vacaciones/${id}/aprobar-gh`
-      : `${this.apiBaseUrl}/vacaciones/${id}/aprobar-jefe`;
-
-    const firmante = this.firmaTexto.trim() || this.nombreUsuario();
-
-    this.procesando.set(true);
-    this.mensajeExito.set("");
-    this.mensajeError.set("");
-
-    this.http
-      .post<any>(endpoint, {
-        aprobado_por: firmante,
-        firma_texto: firmante,
-        observaciones: this.observacionesTexto.trim() || undefined,
-        estado: esGh ? "Aprobada" : "En revisión",
-        estado_jefe: "Aprobado",
-        estado_evidencia: esGh ? "Enviada" : "Pendiente",
-        estado_gh: esGh ? "Aprobado" : "Pendiente",
-      })
-      .subscribe({
-        next: () => {
-          this.solicitudes.update((prev) =>
-            prev.filter((s) => Number(s.id) !== id)
+        const filtradas = lista
+          .map((item: any) => this.normalizarSolicitud(item))
+          .filter((item: SolicitudAprobacionItem) =>
+            this.correspondeAlAprobadorActual(item)
           );
-          this.solicitudEnFicha.set(null);
-          this.mostrarCuadroRechazo.set(false);
-          this.firmaTexto = "";
-          this.observacionesTexto = "";
-          this.motivoRechazoTexto = "";
-          this.procesando.set(false);
-          this.mensajeExito.set(
-            esGh
-              ? "Solicitud aprobada definitivamente por Gestión Humana."
-              : "Aprobada por Jefe Inmediato. Pasará al colaborador para subir evidencia si aplica antes de Gestión Humana."
-          );
-        },
-        error: () => {
-          this.procesando.set(false);
-          this.mensajeError.set("No se pudo guardar la aprobación.");
-        },
-      });
-  }
 
-  confirmarRechazo(): void {
-    const actual = this.solicitudEnFicha();
-    const id = Number(actual?.id ?? 0);
-    if (!actual || !id) return;
-
-    const motivo = this.motivoRechazoTexto.trim();
-    if (!motivo) {
-      this.mensajeError.set(
-        "Por favor escribe el motivo por el cual se rechaza la solicitud."
-      );
-      return;
-    }
-
-    const esGh = this.esEtapaGestionHumana(actual);
-    const rechazadoPor = this.firmaTexto.trim() || this.nombreUsuario();
-
-    this.procesando.set(true);
-    this.mensajeExito.set("");
-    this.mensajeError.set("");
-
-    this.http
-      .post<any>(`${this.apiBaseUrl}/vacaciones/${id}/rechazar`, {
-        rechazado_por: rechazadoPor,
-        motivo_rechazo: motivo,
-        observaciones: motivo,
-        estado: "Rechazada",
-        estado_jefe: esGh ? actual.estado_jefe : "Rechazado",
-        estado_gh: esGh ? "Rechazado" : actual.estado_gh,
-      })
-      .pipe(
-        catchError(() =>
-          this.http.patch<any>(`${this.apiBaseUrl}/vacaciones/${id}`, {
-            estado: "Rechazada",
-            motivo_rechazo: motivo,
-            observaciones: motivo,
-          })
-        )
-      )
-      .subscribe({
-        next: () => {
-          this.solicitudes.update((prev) =>
-            prev.filter((s) => Number(s.id) !== id)
-          );
-          this.solicitudEnFicha.set(null);
-          this.mostrarCuadroRechazo.set(false);
-          this.motivoRechazoTexto = "";
-          this.firmaTexto = "";
-          this.observacionesTexto = "";
-          this.procesando.set(false);
-          this.mensajeExito.set(
-            `Solicitud #${id} rechazada. Motivo registrado: "${motivo}".`
-          );
-        },
-        error: () => {
-          this.procesando.set(false);
-          this.mensajeError.set("No se pudo registrar el rechazo de la solicitud.");
-        },
+        this.solicitudes.set(filtradas);
+        this.cargando.set(false);
       });
   }
 }

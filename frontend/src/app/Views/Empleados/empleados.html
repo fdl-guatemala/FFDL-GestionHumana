@@ -19,10 +19,10 @@
           type="button"
           class="emp-btn-yellow"
           *ngIf="expediente() as exp"
-          [disabled]="totalDiasDisponiblesGeneral() < 15 || generandoFiniquito()"
+          [disabled]="!puedeGenerarFiniquito() || generandoFiniquito()"
           (click)="generarFiniquito(exp)"
-          [title]="totalDiasDisponiblesGeneral() >= 15
-            ? 'Generar finiquito (15 días de vacaciones cumplidos)'
+          [title]="puedeGenerarFiniquito()
+            ? 'Descargar finiquito (15 días de vacaciones cumplidos)'
             : 'Requiere cumplir 15 días de vacaciones (' + (totalDiasDisponiblesGeneral() | number:'1.0-2') + '/15)'"
         >
           {{ generandoFiniquito() ? 'Generando...' : 'Finiquito' }}
@@ -78,6 +78,20 @@
         </div>
 
         <div class="emp-dato-box">
+          <span class="emp-dato-label">Período de vacaciones</span>
+          <strong class="emp-dato-value">
+            {{ formatearFechaDDMMAAAA(fin.periodo_inicio || fin.fecha_solicitud_inicio) }}
+            al
+            {{ formatearFechaDDMMAAAA(fin.periodo_fin || fin.fecha_solicitud_fin) }}
+          </strong>
+        </div>
+
+        <div class="emp-dato-box">
+          <span class="emp-dato-label">Estado del finiquito</span>
+          <strong class="emp-dato-value">{{ fin.estado || 'Archivado' }}</strong>
+        </div>
+
+        <div class="emp-dato-box">
           <span class="emp-dato-label">Días de vacaciones cumplidos</span>
           <strong class="emp-dato-value">{{ fin.dias_vacaciones_disponibles }}</strong>
         </div>
@@ -111,7 +125,7 @@
         </div>
 
         <div class="emp-dato-box">
-          <span class="emp-dato-label">Ingreso</span>
+          <span class="emp-dato-label">Fecha de inicio de labores</span>
           <strong class="emp-dato-value">{{ exp.ingreso || '—' }}</strong>
         </div>
 
@@ -135,13 +149,8 @@
     <!-- Resumen general de días -->
     <section class="emp-summary-grid">
       <div class="emp-summary-card">
-        <span class="emp-summary-label">Días disponibles acumulados</span>
+        <span class="emp-summary-label">Vacaciones disponibles</span>
         <strong class="emp-summary-num">{{ totalDiasDisponiblesGeneral() | number:'1.2-2' }}</strong>
-      </div>
-
-      <div class="emp-summary-card emp-summary-gold">
-        <span class="emp-summary-label">Total de días gozados</span>
-        <strong class="emp-summary-num">{{ totalDiasGozadosGeneral() | number:'1.2-2' }}</strong>
       </div>
     </section>
 
@@ -167,8 +176,8 @@
           [class.is-active]="periodoActivoIndex() === i"
           (click)="seleccionarPeriodo(i)"
         >
-          <span>Periodo {{ p.periodo_inicio }} al {{ p.periodo_fin }}</span>
-          <small>Disp: {{ p.dias_disponibles | number:'1.2-2' }}</small>
+          <span>{{ obtenerEtiquetaPeriodo(p, i).texto }}</span>
+          <small>Disp: {{ (p.dias_disponibles || 0) | number:'1.2-2' }}</small>
         </button>
       </div>
 
@@ -177,23 +186,24 @@
         <div class="emp-periodo-header">
           <div class="emp-periodo-rango">
             <span>Periodo</span>
-            <strong>{{ per.periodo_inicio }}</strong>
+            <strong>{{ obtenerEtiquetaPeriodo(per, periodoActivoIndex()).inicio }}</strong>
             <span>al</span>
-            <strong>{{ per.periodo_fin }}</strong>
+            <strong>{{ obtenerEtiquetaPeriodo(per, periodoActivoIndex()).fin }}</strong>
           </div>
 
           <div class="emp-periodo-metrics">
             <div class="emp-metric">
               <span>Días disponibles</span>
-              <strong>{{ per.dias_disponibles | number:'1.2-2' }}</strong>
-            </div>
-            <div class="emp-metric">
-              <span>Total de días gozados</span>
-              <strong>{{ per.total_dias_gozados | number:'1.2-2' }}</strong>
+              <strong>{{ (per.dias_disponibles || 0) | number:'1.2-2' }}</strong>
             </div>
             <div class="emp-metric">
               <span>Finiquito de vacaciones</span>
-              <span class="emp-finiquito-pill">{{ per.finiquito_vacaciones || 'Pendiente' }}</span>
+              <span
+                class="emp-finiquito-pill"
+                [class.is-archivado]="obtenerEstadoFiniquito(per).toLowerCase() === 'archivado'"
+              >
+                {{ obtenerEstadoFiniquito(per) }}
+              </span>
             </div>
           </div>
         </div>

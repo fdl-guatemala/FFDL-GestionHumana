@@ -1,10 +1,43 @@
 import type { Request, Response } from "express";
+import { createRequire } from "module";
+import { fileURLToPath } from "url";
+import fs from "fs";
+import path from "path";
 import { RegistroVacacionesService } from "../service/RegistroVacacionesService.ts";
 import { NotificacionAusenciaService } from "../service/NotificacionAusenciaService.ts";
+import { guardarPdfYEvidenciasEnCarpeta } from "../service/generarExpedientePdf.ts";
+
+const require = createRequire(import.meta.url);
+const archiverMod = require("archiver");
+
+function crearInstanciaZip(options?: Record<string, unknown>) {
+  if (typeof archiverMod?.ZipArchive === "function") {
+    return new archiverMod.ZipArchive(options);
+  }
+  if (typeof archiverMod?.Archiver === "function") {
+    return new archiverMod.Archiver("zip", options);
+  }
+  if (typeof archiverMod === "function") {
+    return archiverMod("zip", options);
+  }
+  if (typeof archiverMod?.default === "function") {
+    return archiverMod.default("zip", options);
+  }
+  throw new Error(
+    `archiver no exportó un constructor válido. Claves encontradas: ${Object.keys(archiverMod ?? {}).join(", ")}`
+  );
+}
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
 
 export class RegistroVacacionesController {
   private readonly registroService: RegistroVacacionesService;
   private readonly notificacionService: NotificacionAusenciaService;
+  private readonly carpetaExpedientesBase = path.resolve(
+    __dirname,
+    "../../uploads/expedientes"
+  );
 
   constructor(
     registroService = new RegistroVacacionesService(),
@@ -199,55 +232,61 @@ export class RegistroVacacionesController {
   }
 
   private extraerDatosSolicitante(reqBody: any, creado: any) {
-    const fuente = {
-      ...(creado?.registro ?? {}),
-      ...(creado ?? {}),
+    const creadoObj = (creado ?? {}) as Record<string, any>;
+    const registroObj =
+      creadoObj["registro"] && typeof creadoObj["registro"] === "object"
+        ? (creadoObj["registro"] as Record<string, any>)
+        : {};
+
+    const fuente: Record<string, any> = {
+      ...registroObj,
+      ...creadoObj,
       ...(reqBody ?? {}),
     };
 
     const solicitudId =
       Number(
-        creado?.id ??
-          creado?.insertId ??
-          creado?.registro?.id ??
-          fuente?.solicitud_id ??
+        creadoObj["id"] ??
+          creadoObj["insertId"] ??
+          registroObj["id"] ??
+          fuente["solicitud_id"] ??
           0
       ) || null;
 
     const empleadoId =
-      Number(fuente?.empleado_id ?? fuente?.empleadoId ?? 0) || null;
+      Number(fuente["empleado_id"] ?? fuente["empleadoId"] ?? 0) || null;
 
     const codigoSolicitante = String(
-      fuente?.codigo_solicitante ??
-        fuente?.codigo_empleado ??
-        fuente?.empleado_codigo ??
-        fuente?.codigo ??
+      fuente["codigo_solicitante"] ??
+        fuente["codigo_empleado"] ??
+        fuente["empleado_codigo"] ??
+        fuente["codigo"] ??
         (empleadoId ? String(empleadoId) : "")
     ).trim();
 
     const nombreSolicitante = String(
-      fuente?.nombre_solicitante ??
-        fuente?.nombre_colaborador ??
-        fuente?.nombre_empleado ??
-        fuente?.empleado_nombre ??
-        fuente?.nombre_completo ??
+      fuente["nombre_solicitante"] ??
+        fuente["nombre_colaborador"] ??
+        fuente["nombre_empleado"] ??
+        fuente["empleado_nombre"] ??
+        fuente["nombre_completo"] ??
         "Colaborador"
     ).trim();
 
     const sucursal = String(
-      fuente?.sucursal ?? fuente?.lugar ?? fuente?.sede ?? ""
+      fuente["sucursal"] ?? fuente["lugar"] ?? fuente["sede"] ?? ""
     ).trim();
 
     const cargo = String(
-      fuente?.cargo ?? fuente?.puesto ?? fuente?.rol ?? ""
+      fuente["cargo"] ?? fuente["puesto"] ?? fuente["rol"] ?? ""
     ).trim();
 
     const fechaInicio = this.obtenerFechaDisfrute(fuente);
 
-    const fechaFin = String(fuente?.fecha_fin ?? fuente?.fechaFin ?? "").trim();
+    const fechaFin = String(fuente["fecha_fin"] ?? fuente["fechaFin"] ?? "").trim();
 
     const diasTomados =
-      fuente?.dias_tomados ?? fuente?.diasTomados ?? fuente?.dias ?? "";
+      fuente["dias_tomados"] ?? fuente["diasTomados"] ?? fuente["dias"] ?? "";
 
     const partesResumen: string[] = [];
     if (fechaInicio && fechaFin) {
@@ -266,8 +305,8 @@ export class RegistroVacacionesController {
       nombreSolicitante,
       sucursal,
       cargo,
-      codigoJefe: fuente?.codigo_jefe_inmediato ?? fuente?.jefe_codigo,
-      nombreJefe: fuente?.nombre_jefe_inmediato ?? fuente?.jefe_inmediato,
+      codigoJefe: fuente["codigo_jefe_inmediato"] ?? fuente["jefe_codigo"],
+      nombreJefe: fuente["nombre_jefe_inmediato"] ?? fuente["jefe_inmediato"],
       detalleResumen: partesResumen.join(" · ") || undefined,
     };
   }
@@ -347,6 +386,31 @@ export class RegistroVacacionesController {
     try {
       const payload = this.normalizarPayload(req.body);
       const creado = await this.registroService.crearRegistro(payload as any);
+
+      try {
+        const datos = this.extraerDatosSolicitante(payload, creado);
+        if (datos.solicitudId) {
+          await guardarPdfYEvidenciasEnCarpeta(this.carpetaExpedientesBase, {
+            id: datos.solicitudId,
+            nombre_colaborador: datos.nombreSolicitante,
+            fecha_solicitud:
+              payload["fecha_solicitud"] ?? payload["fecha_disfrute"],
+            sucursal: datos.sucursal,
+            cargo: datos.cargo,
+            detalle_ausencias: payload["detalle_ausencias"],
+            seleccion_x: payload["seleccion_x"],
+            evidencia_descripcion: payload["evidencia_descripcion"],
+            evidencias: payload["evidencias"],
+            dias_disponibles_vacaciones:
+              payload["dias_disponibles_vacaciones"],
+            observaciones: payload["observaciones"],
+            firma_colaborador: payload["firma_colaborador"],
+            nombre_jefe_inmediato: datos.nombreJefe,
+          });
+        }
+      } catch (pdfError) {
+        console.error("[Expediente PDF al crear solicitud]:", pdfError);
+      }
 
       try {
         const datos = this.extraerDatosSolicitante(payload, creado);
@@ -515,6 +579,25 @@ export class RegistroVacacionesController {
         id,
         body
       );
+
+      try {
+        if (body.evidencia_base64) {
+          await guardarPdfYEvidenciasEnCarpeta(this.carpetaExpedientesBase, {
+            id,
+            evidencia_descripcion:
+              body.evidencia_nombre || body.observaciones || "",
+            evidencias: [
+              {
+                nombre: body.evidencia_nombre || `Evidencia_${id}.bin`,
+                dataUrl: body.evidencia_base64,
+              },
+            ],
+          });
+        }
+      } catch (evidErr) {
+        console.error("[Guardar evidencia en carpeta]:", evidErr);
+      }
+
       res.status(200).json(resultado);
     } catch (error) {
       const mensaje =
@@ -530,6 +613,90 @@ export class RegistroVacacionesController {
       ) {
         status = 400;
       }
+      res.status(status).json({ message: mensaje });
+    }
+  };
+
+  subirEvidencias = async (req: Request, res: Response): Promise<void> => {
+    try {
+      const id = Number(req.params.id);
+      if (!Number.isInteger(id) || id <= 0) {
+        res.status(400).json({ message: "ID de registro inválido" });
+        return;
+      }
+
+      const archivos = (req.files as Express.Multer.File[] | undefined) ?? [];
+      if (archivos.length === 0) {
+        res.status(400).json({
+          message: "Debes adjuntar al menos una foto o archivo PDF de evidencia",
+        });
+        return;
+      }
+
+      const observacion =
+        typeof req.body?.observacion === "string"
+          ? req.body.observacion
+          : typeof req.body?.observaciones === "string"
+            ? req.body.observaciones
+            : null;
+
+      const rawUserId =
+        req.body?.subido_por_usuario_id ?? req.body?.subidoPorUsuarioId ?? null;
+      const subidoPorUsuarioId =
+        rawUserId !== null && rawUserId !== "" && Number.isFinite(Number(rawUserId))
+          ? Number(rawUserId)
+          : null;
+
+      const enviadoPor =
+        typeof req.body?.enviado_por === "string" ? req.body.enviado_por : undefined;
+
+      const resultado = await this.registroService.subirEvidenciasAusencia({
+        registroVacacionId: id,
+        subidoPorUsuarioId,
+        observacion,
+        enviadoPor,
+        archivos,
+      });
+
+      res.status(201).json(resultado);
+    } catch (error) {
+      const mensaje =
+        error instanceof Error
+          ? error.message
+          : "Error al subir evidencias de la solicitud";
+      let status = 500;
+      if (mensaje === "Registro de vacaciones no encontrado") status = 404;
+      else if (
+        mensaje.includes("inválido") ||
+        mensaje.includes("adjuntar") ||
+        mensaje.includes("Primero debe") ||
+        mensaje.includes("rechazada") ||
+        mensaje.includes("ya fue aprobada")
+      ) {
+        status = 400;
+      }
+      res.status(status).json({ message: mensaje });
+    }
+  };
+
+  obtenerEvidencias = async (req: Request, res: Response): Promise<void> => {
+    try {
+      const id = Number(req.params.id);
+      if (!Number.isInteger(id) || id <= 0) {
+        res.status(400).json({ message: "ID de registro inválido" });
+        return;
+      }
+
+      const evidencias =
+        await this.registroService.obtenerEvidenciasPorRegistroId(id);
+      res.status(200).json({ ok: true, evidencias });
+    } catch (error) {
+      const mensaje =
+        error instanceof Error
+          ? error.message
+          : "Error al obtener evidencias de la solicitud";
+      const status =
+        mensaje === "Registro de vacaciones no encontrado" ? 404 : 500;
       res.status(status).json({ message: mensaje });
     }
   };
@@ -617,6 +784,143 @@ export class RegistroVacacionesController {
       if (mensaje === "Registro de vacaciones no encontrado") status = 404;
       else if (mensaje.includes("motivo")) status = 400;
       res.status(status).json({ message: mensaje });
+    }
+  };
+
+  descargarCarpeta = async (req: Request, res: Response): Promise<void> => {
+    const solicitudId = Number(req.params.id);
+    if (!Number.isInteger(solicitudId) || solicitudId <= 0) {
+      res.status(400).json({ message: "ID de solicitud inválido" });
+      return;
+    }
+
+    try {
+      const carpetaSolicitud = path.join(
+        this.carpetaExpedientesBase,
+        `Solicitud_${solicitudId}`
+      );
+      const pdfEsperado = path.join(
+        carpetaSolicitud,
+        `Ficha_Solicitud_${solicitudId}.pdf`
+      );
+
+      if (!fs.existsSync(pdfEsperado)) {
+        const detalle = await this.registroService.obtenerRegistro(solicitudId);
+        const reg =
+          (detalle as any)?.data ?? (detalle as any)?.registro ?? detalle ?? {};
+
+        await guardarPdfYEvidenciasEnCarpeta(this.carpetaExpedientesBase, {
+          id: solicitudId,
+          nombre_colaborador:
+            reg.nombre_colaborador ?? reg.nombre_completo ?? "",
+          fecha_solicitud: String(
+            reg.fecha_solicitud ?? reg.fecha_disfrute ?? ""
+          ).slice(0, 10),
+          sucursal: reg.sucursal ?? reg.lugar ?? "",
+          cargo: reg.cargo ?? reg.puesto ?? "",
+          detalle_ausencias: reg.detalle_ausencias ?? [
+            {
+              fecha_ausencia: String(reg.fecha_disfrute ?? "").slice(0, 10),
+              dias_horas_solicitadas: reg.dias_tomados
+                ? `${reg.dias_tomados} día(s)`
+                : "",
+              motivo: reg.motivo ?? "Vacaciones",
+              tipo_permiso: reg.tipo_permiso ?? "Permiso personal",
+            },
+          ],
+          evidencia_descripcion:
+            reg.evidencia_descripcion ?? reg.evidencia_nombre ?? "",
+          dias_disponibles_vacaciones: reg.dias_disponibles ?? null,
+          observaciones: reg.observaciones ?? "",
+          nombre_jefe_inmediato: reg.jefe_inmediato ?? "",
+        });
+      }
+
+      if (!fs.existsSync(carpetaSolicitud)) {
+        res
+          .status(404)
+          .json({ message: "No se encontró la carpeta de la solicitud" });
+        return;
+      }
+
+      res.setHeader("Content-Type", "application/zip");
+      res.setHeader(
+        "Content-Disposition",
+        `attachment; filename="Carpeta_Solicitud_${solicitudId}.zip"`
+      );
+
+      const archive = crearInstanciaZip({ zlib: { level: 9 } });
+      archive.on("error", (err: Error) => {
+        throw err;
+      });
+      archive.pipe(res);
+      archive.directory(carpetaSolicitud, `Solicitud_${solicitudId}`);
+      await archive.finalize();
+    } catch (error) {
+      console.error(
+        "[RegistroVacacionesController descargarCarpeta]:",
+        error
+      );
+      if (!res.headersSent) {
+        res
+          .status(500)
+          .json({ message: "Error al generar la carpeta de la solicitud" });
+      }
+    }
+  };
+
+  exportarControlMensual = async (req: Request, res: Response): Promise<void> => {
+    try {
+      const reqAny = req as any;
+      const rolCandidato = String(
+        reqAny.user?.rol ??
+          reqAny.usuario?.rol ??
+          req.headers["x-user-rol"] ??
+          req.query.rol ??
+          ""
+      )
+        .normalize("NFD")
+        .replace(/[\u0300-\u036f]/g, "")
+        .toUpperCase()
+        .trim();
+
+      const esGh =
+        rolCandidato.includes("GESTION HUMANA") ||
+        rolCandidato.includes("GESTION_HUMANA") ||
+        rolCandidato.includes("GH") ||
+        rolCandidato.includes("RRHH");
+
+      if (!esGh) {
+        res.status(403).json({
+          message: "Solo Gestión Humana puede generar el control mensual en Excel",
+        });
+        return;
+      }
+
+      const mes = typeof req.query.mes === "string" ? req.query.mes : undefined;
+      const serviceAny = this.registroService as any;
+      const { buffer, nombreArchivo } =
+        await serviceAny.generarControlMensualExcel(mes);
+
+      res.setHeader(
+        "Content-Type",
+        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+      );
+      res.setHeader(
+        "Content-Disposition",
+        `attachment; filename="${nombreArchivo}"`
+      );
+      res.status(200).send(buffer);
+    } catch (error) {
+      console.error(
+        "[RegistroVacacionesController exportarControlMensual]:",
+        error
+      );
+      if (!res.headersSent) {
+        res
+          .status(500)
+          .json({ message: "Error al generar el Excel mensual de vacaciones" });
+      }
     }
   };
 }

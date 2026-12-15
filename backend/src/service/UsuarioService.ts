@@ -1,4 +1,5 @@
 import crypto from "node:crypto";
+import type { RowDataPacket } from "mysql2/promise";
 import { UsuarioRepository } from "../repositories/UsuarioRepository.ts";
 
 interface RegistroUsuario {
@@ -10,6 +11,7 @@ interface RegistroUsuario {
   clave?: string | null;
   pin?: string | null;
   estado_cuenta?: string | null;
+  activo?: boolean | number | string | null;
   [key: string]: unknown;
 }
 
@@ -74,12 +76,41 @@ export class UsuarioService {
     return usuarioSeguro;
   }
 
+  private usuarioEstaBloqueado(usuario: RegistroUsuario): boolean {
+    if (usuario.activo !== undefined && usuario.activo !== null) {
+      const activoNorm = String(usuario.activo).trim().toLowerCase();
+      if (
+        usuario.activo === false ||
+        usuario.activo === 0 ||
+        activoNorm === "0" ||
+        activoNorm === "false"
+      ) {
+        return true;
+      }
+    }
+
+    const estadoNormalizado = String(usuario.estado_cuenta ?? "activo")
+      .trim()
+      .toLowerCase();
+
+    if (
+      estadoNormalizado &&
+      estadoNormalizado !== "activo" &&
+      estadoNormalizado !== "1" &&
+      estadoNormalizado !== "true"
+    ) {
+      return true;
+    }
+
+    return false;
+  }
+
   async login(codigo_empleado: string, clave: string) {
     const codigoLimpio = String(codigo_empleado ?? "").trim();
     const claveLimpia = String(clave ?? "");
 
     if (!codigoLimpio || !claveLimpia) {
-      throw new Error("Credenciales inválidas");
+      throw new Error("Debes ingresar tu código de empleado y contraseña");
     }
 
     const rawUsuario = (await this.repo.buscarPorCodigo(codigoLimpio)) as
@@ -92,7 +123,13 @@ export class UsuarioService {
 
     if (!usuario || typeof usuario !== "object") {
       console.warn(`[UsuarioService.login] No se encontró usuario con código: "${codigoLimpio}"`);
-      throw new Error("Credenciales inválidas");
+      throw new Error("Usuario no encontrado");
+    }
+
+    if (this.usuarioEstaBloqueado(usuario)) {
+      throw new Error(
+        "El usuario se encuentra bloqueado/desactivado. Contacta a Gestión Humana."
+      );
     }
 
     const passwordGuardada = String(
@@ -107,28 +144,153 @@ export class UsuarioService {
     const claveValida = await this.verificarClave(claveLimpia, passwordGuardada);
     if (!claveValida) {
       console.warn(
-        `[UsuarioService.login] Contraseña no coincide para código: "${codigoLimpio}" (tiene clave guardada: ${Boolean(passwordGuardada)})`
+        `[UsuarioService.login] Contraseña incorrecta para código: "${codigoLimpio}" (tiene clave guardada: ${Boolean(passwordGuardada)})`
       );
-      throw new Error("Credenciales inválidas");
-    }
-
-    const estadoNormalizado = String(usuario.estado_cuenta ?? "activo")
-      .trim()
-      .toLowerCase();
-
-    if (
-      estadoNormalizado &&
-      estadoNormalizado !== "activo" &&
-      estadoNormalizado !== "1" &&
-      estadoNormalizado !== "true"
-    ) {
-      throw new Error("El usuario se encuentra inactivo");
+      throw new Error("Contraseña incorrecta");
     }
 
     return {
       exito: true,
       mensaje: "Inicio de sesión exitoso",
       usuario: this.limpiarDatosSensibles(usuario),
+    };
+  }
+
+  async solicitarRecuperacionPassword(codigo_empleado: string) {
+    const codigoLimpio = String(codigo_empleado ?? "").trim();
+    if (!codigoLimpio) {
+      throw new Error("Debes ingresar tu código de empleado");
+    }
+
+    const rawUsuario = (await this.repo.buscarPorCodigo(codigoLimpio)) as
+      | RegistroUsuario
+      | RegistroUsuario[]
+      | null
+      | undefined;
+
+    const usuario = Array.isArray(rawUsuario) ? rawUsuario[0] : rawUsuario;
+    if (!usuario || typeof usuario !== "object" || !usuario.id) {
+      throw new Error("Usuario no encontrado");
+    }
+
+    if (this.usuarioEstaBloqueado(usuario)) {
+      throw new Error(
+        "El usuario se encuentra bloqueado/desactivado. Contacta a Gestión Humana."
+      );
+    }
+
+    const codigoToken = String(crypto.randomInt(100000, 999999));
+    const tokenHash = crypto
+      .createHash("sha256")
+      .update(codigoToken)
+      .digest("hex");
+
+    const { pool } = await import("../config/database.ts");
+    await pool.query(
+      `UPDATE recuperacion_password
+       SET usado = 1
+       WHERE usuario_id = ? AND usado = 0`,
+      [Number(usuario.id)]
+    );
+
+    await pool.query(
+      `INSERT INTO recuperacion_password (
+        usuario_id,
+        codigo_empleado,
+        token,
+        expira_en,
+        usado
+      ) VALUES (?, ?, ?, DATE_ADD(NOW(), INTERVAL 15 MINUTE), 0)`,
+      [Number(usuario.id), codigoLimpio, tokenHash]
+    );
+
+    return {
+      exito: true,
+      mensaje: "Se generó tu código de recuperación (vigente por 15 minutos).",
+      codigo_recuperacion: codigoToken,
+    };
+  }
+
+  async restablecerPassword(
+    codigo_empleado: string,
+    token: string,
+    nueva_password: string
+  ) {
+    const codigoLimpio = String(codigo_empleado ?? "").trim();
+    const tokenLimpio = String(token ?? "").trim();
+    const claveNueva = String(nueva_password ?? "");
+
+    if (!codigoLimpio || !tokenLimpio || !claveNueva.trim()) {
+      throw new Error(
+        "Debes ingresar el código de empleado, el código de verificación y la nueva contraseña"
+      );
+    }
+
+    if (claveNueva.trim().length < 4) {
+      throw new Error("La nueva contraseña debe tener al menos 4 caracteres");
+    }
+
+    const rawUsuario = (await this.repo.buscarPorCodigo(codigoLimpio)) as
+      | RegistroUsuario
+      | RegistroUsuario[]
+      | null
+      | undefined;
+
+    const usuario = Array.isArray(rawUsuario) ? rawUsuario[0] : rawUsuario;
+    if (!usuario || typeof usuario !== "object" || !usuario.id) {
+      throw new Error("Usuario no encontrado");
+    }
+
+    if (this.usuarioEstaBloqueado(usuario)) {
+      throw new Error(
+        "El usuario se encuentra bloqueado/desactivado. Contacta a Gestión Humana."
+      );
+    }
+
+    const tokenHash = crypto
+      .createHash("sha256")
+      .update(tokenLimpio)
+      .digest("hex");
+
+    const { pool } = await import("../config/database.ts");
+    const [rows] = await pool.query<RowDataPacket[]>(
+      `SELECT id
+       FROM recuperacion_password
+       WHERE usuario_id = ?
+         AND (token = ? OR token = ?)
+         AND usado = 0
+         AND expira_en > NOW()
+       ORDER BY id DESC
+       LIMIT 1`,
+      [Number(usuario.id), tokenHash, tokenLimpio]
+    );
+
+    const tokensEncontrados = rows as Array<{ id: number }>;
+    const registroToken = Array.isArray(tokensEncontrados) ? tokensEncontrados[0] : null;
+    if (!registroToken) {
+      throw new Error("El código de verificación es inválido o ha expirado");
+    }
+
+    const salt = crypto.randomBytes(16).toString("hex");
+    const derivedKey = crypto.scryptSync(claveNueva, salt, 64).toString("hex");
+    const claveHasheada = `${salt}:${derivedKey}`;
+
+    await this.repo.actualizar(Number(usuario.id), {
+      password: claveHasheada,
+      password_hash: claveHasheada,
+      contrasena: claveHasheada,
+    });
+
+    await pool.query(
+      `UPDATE recuperacion_password
+       SET usado = 1
+       WHERE id = ?`,
+      [registroToken.id]
+    );
+
+    return {
+      exito: true,
+      mensaje: "Contraseña actualizada correctamente. Ya puedes iniciar sesión.",
     };
   }
 
@@ -214,7 +376,11 @@ export class UsuarioService {
       throw new Error("Usuario no encontrado");
     }
 
-    await this.repo.eliminar(id);
-    return { mensaje: "Usuario eliminado correctamente" };
+    const bloqueado = await this.repo.eliminar(id);
+    return {
+      bloqueado: true,
+      mensaje: "Usuario bloqueado/desactivado correctamente",
+      usuario: bloqueado ? this.limpiarDatosSensibles(bloqueado as RegistroUsuario) : null,
+    };
   }
 }

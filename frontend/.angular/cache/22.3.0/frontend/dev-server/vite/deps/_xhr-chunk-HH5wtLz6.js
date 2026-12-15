@@ -1,4 +1,5 @@
-import { Ac as InjectionToken, Fl as ɵɵinject, Fn as Injectable, Wi as setClassMetadata, _c as DOCUMENT, dr as Service, fl as inject, jl as ɵɵdefineInjectable, oo as ɵɵdefineService } from "./core-ConUHWQ_.js";
+import { T as DOCUMENT, W as InjectionToken, la as ɵɵdefineInjectable, pa as ɵɵinject, wr as inject } from "./_resource-chunk-BFVvvuCw.js";
+import { Ai as setClassMetadata, Ka as ɵɵdefineService, Zn as Service, xn as Injectable } from "./core-Dk8ibCHN.js";
 // node_modules/.pnpm/@angular+common@22.3.0_@ang_1b7e2e62485975969c4cfea8cb4452a9/node_modules/@angular/common/fesm2022/_platform_location-chunk.mjs
 /**
 * @license Angular v22.3.0

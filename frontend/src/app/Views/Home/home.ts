@@ -58,22 +58,22 @@ export class HomeComponent implements OnInit {
 
   private readonly todosLosModulos: ModuloAcceso[] = [
     {
-      titulo: "Proceso de Vacaciones",
-      descripcion: "Consulta el estado, seguimiento y periodos de vacaciones disponibles.",
-      ruta: "/procesovacaciones",
-      etiqueta: "01 · Seguimiento",
+      titulo: "Vacaciones disponibles",
+      descripcion: "Consulta y administración del inventario de colaboradores, sedes y vacaciones disponibles.",
+      ruta: "/empleados",
+      etiqueta: "01 · Personal",
     },
     {
-      titulo: "Solicitar Vacaciones",
-      descripcion: "Registra y envía nuevas solicitudes de vacaciones de forma ágil.",
+      titulo: "Solicitud de Ausencia",
+      descripcion: "Registra y envía nuevas solicitudes de ausencia de forma ágil.",
       ruta: "/solicitarvacaciones",
       etiqueta: "02 · Solicitudes",
     },
     {
-      titulo: "Empleados",
-      descripcion: "Consulta y administración del inventario de colaboradores y sedes.",
-      ruta: "/empleados",
-      etiqueta: "03 · Personal",
+      titulo: "Proceso de solicitud",
+      descripcion: "Consulta el estado, seguimiento y periodos de solicitudes disponibles.",
+      ruta: "/procesovacaciones",
+      etiqueta: "03 · Seguimiento",
     },
     {
       titulo: "Agregar Nuevo Empleado",
@@ -151,7 +151,7 @@ export class HomeComponent implements OnInit {
     );
   }
 
-  // Solo administradoras / Gestión Humana ven "Agregar Nuevo Empleado"
+  // Solo administradores / Gestión Humana ven "Agregar Nuevo Empleado"
   readonly esRrhh = computed(() => {
     const candidatos = this.extraerCandidatosUsuario();
 
@@ -236,7 +236,7 @@ export class HomeComponent implements OnInit {
     return false;
   });
 
-  // Jefes inmediatos y Gestión Humana (incluyendo a Claudia) ven "Aprobar Solicitudes"
+  // Jefes inmediatos y Gestión Humana (administradores) ven "Aprobar Solicitudes"
   readonly puedeAprobarSolicitudes = computed(() => {
     return this.esRrhh() || this.esJefeInmediato();
   });

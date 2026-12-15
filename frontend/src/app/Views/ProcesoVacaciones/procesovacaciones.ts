@@ -1,7 +1,7 @@
 import { Component, OnInit, computed, inject, signal } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { FormsModule } from '@angular/forms';
-import { HttpClient } from '@angular/common/http';
+import { HttpClient, HttpHeaders } from '@angular/common/http';
 import { ActivatedRoute, RouterLink } from '@angular/router';
 import { catchError, of } from 'rxjs';
 import { AuthService } from '../../core/services/auth.services';
@@ -20,7 +20,9 @@ export interface SolicitudVacacionProceso {
   jefe_inmediato?: string;
   etapa_actual?: 1 | 2 | 3 | 4;
   estado_jefe?: 'Pendiente' | 'Aprobado' | 'Rechazado';
-  estado_evidencia?: 'Pendiente' | 'Enviada';
+  estado_evidencia?: 'Pendiente' | 'Enviada' | 'Aprobada';
+  evidencia_aprobada?: boolean;
+  estado_constancia?: string;
   estado_gh?: 'Pendiente' | 'Aprobado' | 'Rechazado';
   estado: 'Pendiente' | 'En revisión' | 'Aprobada' | 'Rechazada';
   observaciones?: string;
@@ -52,6 +54,8 @@ export class ProcesoVacacionesComponent implements OnInit {
   readonly solicitudes = signal<SolicitudVacacionProceso[]>([]);
   readonly cargando = signal<boolean>(false);
   readonly procesandoAprobacion = signal<boolean>(false);
+  readonly descargandoCarpeta = signal<boolean>(false);
+  readonly generandoExcelMensual = signal<boolean>(false);
   readonly mostrarPanelEvidencia = signal<boolean>(false);
   readonly enviandoEvidencia = signal<boolean>(false);
   readonly errorMensaje = signal<string>('');
@@ -59,6 +63,9 @@ export class ProcesoVacacionesComponent implements OnInit {
   readonly filtroEstado = signal<string>('TODAS');
   readonly busqueda = signal<string>('');
   readonly solicitudSeleccionada = signal<SolicitudVacacionProceso | null>(null);
+  readonly mesControlMensual = signal<string>(this.obtenerMesActualStr());
+
+  readonly esGestionHumana = computed(() => this.esUsuarioGestionHumana());
 
   observacionesAprobacion = '';
   firmaTextoAprobacion = '';
@@ -66,6 +73,7 @@ export class ProcesoVacacionesComponent implements OnInit {
   evidenciaNombre = '';
   evidenciaUrl = '';
   evidenciaObservaciones = '';
+  evidenciaArchivos: File[] = [];
   evidenciaArchivoNombre = '';
   evidenciaArchivoTipo = '';
   evidenciaBase64: string | null = null;
@@ -79,10 +87,15 @@ export class ProcesoVacacionesComponent implements OnInit {
 
     return this.solicitudes().filter((item) => {
       const coincideEstado = estado === 'TODAS' || item.estado === estado;
+      const fechaSolFmt = this.formatearFechaDDMMAAAA(item.fecha_solicitud).toLowerCase();
+      const rangoFmt = this.formatearRangoOFechasDDMMAAAA(item.rango_o_fechas).toLowerCase();
+
       const coincideTexto =
         !texto ||
         (item.motivo || '').toLowerCase().includes(texto) ||
         (item.rango_o_fechas || '').toLowerCase().includes(texto) ||
+        rangoFmt.includes(texto) ||
+        fechaSolFmt.includes(texto) ||
         (item.nombre_colaborador || '').toLowerCase().includes(texto) ||
         (item.estado || '').toLowerCase().includes(texto) ||
         String(item.id).toLowerCase().includes(texto);
@@ -109,7 +122,10 @@ export class ProcesoVacacionesComponent implements OnInit {
       return false;
     }
     return (
-      det.estado_jefe === 'Aprobado' && det.estado_evidencia !== 'Enviada'
+      det.estado_jefe === 'Aprobado' &&
+      det.estado_evidencia !== 'Enviada' &&
+      det.estado_evidencia !== 'Aprobada' &&
+      !det.evidencia_aprobada
     );
   });
 
@@ -136,10 +152,14 @@ export class ProcesoVacacionesComponent implements OnInit {
     ) {
       return false;
     }
+    const evidenciaLista =
+      det.estado_evidencia === 'Enviada' ||
+      det.estado_evidencia === 'Aprobada' ||
+      Boolean(det.evidencia_aprobada);
     return (
       this.esUsuarioGestionHumana() &&
       det.estado_jefe === 'Aprobado' &&
-      det.estado_evidencia === 'Enviada'
+      evidenciaLista
     );
   });
 
@@ -156,10 +176,9 @@ export class ProcesoVacacionesComponent implements OnInit {
       'Colaborador';
 
     const nombreJefe =
-      det?.jefe_inmediato ||
-      u?.nombre_jefe_inmediato ||
-      u?.jefe_inmediato ||
-      'su jefe inmediato';
+      this.limpiarNombreJefe(
+        det?.jefe_inmediato || u?.nombre_jefe_inmediato || u?.jefe_inmediato
+      ) || 'su jefe inmediato';
 
     if (!det) {
       return [
@@ -203,9 +222,17 @@ export class ProcesoVacacionesComponent implements OnInit {
       !jefeRechazado &&
       (det.estado_jefe === 'Aprobado' || det.estado === 'Aprobada');
 
+    const evidenciaAprobada =
+      jefeAprobado &&
+      (det.estado_evidencia === 'Aprobada' ||
+        Boolean(det.evidencia_aprobada) ||
+        det.estado === 'Aprobada');
+
     const evidenciaEnviada =
       jefeAprobado &&
-      (det.estado_evidencia === 'Enviada' || det.estado === 'Aprobada');
+      (evidenciaAprobada ||
+        det.estado_evidencia === 'Enviada' ||
+        det.etapa_actual === 4);
 
     const ghRechazado =
       det.estado_gh === 'Rechazado' ||
@@ -213,10 +240,14 @@ export class ProcesoVacacionesComponent implements OnInit {
 
     const ghAprobado = !ghRechazado && det.estado === 'Aprobada';
 
+    const fechaSolFormateada = det.fecha_solicitud
+      ? this.formatearFechaDDMMAAAA(det.fecha_solicitud)
+      : 'recientemente';
+
     const paso1: PasoLineaTiempo = {
       numero: 1,
       titulo: 'Llenado de formulario',
-      subtitulo: `Enviado el ${det.fecha_solicitud || 'recientemente'}`,
+      subtitulo: `Enviado el ${fechaSolFormateada}`,
       mensaje: `${nombreEmpleado} ha llenado el formulario y fue enviado a ${nombreJefe}.`,
       estadoPaso: 'completado',
     };
@@ -261,21 +292,29 @@ export class ProcesoVacacionesComponent implements OnInit {
             mensaje: `Se habilita después de que ${nombreJefe} apruebe la solicitud.`,
             estadoPaso: 'pendiente',
           }
-        : evidenciaEnviada
+        : evidenciaAprobada
           ? {
               numero: 3,
               titulo: 'Evidencia del colaborador',
-              subtitulo: 'Evidencia enviada',
-              mensaje: `${nombreEmpleado} completó/envió su evidencia y pasó a Gestión Humana.`,
+              subtitulo: 'Evidencia aprobada',
+              mensaje: `La evidencia de ${nombreEmpleado} fue aprobada y pasó a Gestión Humana.`,
               estadoPaso: 'completado',
             }
-          : {
-              numero: 3,
-              titulo: 'Evidencia del colaborador',
-              subtitulo: 'Pendiente de evidencia',
-              mensaje: `Turno de ${nombreEmpleado} para subir su evidencia (si aplica) antes de Gestión Humana.`,
-              estadoPaso: 'actual',
-            };
+          : evidenciaEnviada
+            ? {
+                numero: 3,
+                titulo: 'Evidencia del colaborador',
+                subtitulo: 'Evidencia enviada',
+                mensaje: `${nombreEmpleado} completó/envió su evidencia y pasó a Gestión Humana.`,
+                estadoPaso: 'completado',
+              }
+            : {
+                numero: 3,
+                titulo: 'Evidencia del colaborador',
+                subtitulo: 'Pendiente de evidencia',
+                mensaje: `Turno de ${nombreEmpleado} para subir su evidencia (si aplica) antes de Gestión Humana.`,
+                estadoPaso: 'actual',
+              };
 
     const paso4: PasoLineaTiempo = jefeRechazado
       ? {
@@ -306,7 +345,8 @@ export class ProcesoVacacionesComponent implements OnInit {
                 numero: 4,
                 titulo: 'Gestión Humana',
                 subtitulo: 'En validación final',
-                mensaje: 'Gestión Humana está revisando la evidencia y los días para dar la aprobación final.',
+                mensaje:
+                  'Gestión Humana está revisando la evidencia y los días para dar la aprobación final.',
                 estadoPaso: 'actual',
               }
             : {
@@ -335,6 +375,124 @@ export class ProcesoVacacionesComponent implements OnInit {
     this.cargarSolicitudes();
   }
 
+  private obtenerMesActualStr(): string {
+    const hoy = new Date();
+    return `${hoy.getFullYear()}-${String(hoy.getMonth() + 1).padStart(2, '0')}`;
+  }
+
+  formatearFechaDDMMAAAA(fecha?: string | Date | null): string {
+    if (!fecha) return '';
+
+    if (fecha instanceof Date && !Number.isNaN(fecha.getTime())) {
+      const dia = String(fecha.getUTCDate()).padStart(2, '0');
+      const mes = String(fecha.getUTCMonth() + 1).padStart(2, '0');
+      const anio = fecha.getUTCFullYear();
+      return `${dia}/${mes}/${anio}`;
+    }
+
+    const texto = String(fecha).trim();
+    if (!texto) return '';
+    if (/^\d{2}\/\d{2}\/\d{4}$/.test(texto)) return texto;
+
+    const matchISO = texto.match(/^(\d{4})-(\d{2})-(\d{2})/);
+    if (matchISO) {
+      const [, anio, mes, dia] = matchISO;
+      return `${dia.padStart(2, '0')}/${mes.padStart(2, '0')}/${anio}`;
+    }
+
+    const partesBarra = texto.split('/');
+    if (partesBarra.length === 3 && partesBarra[0].length === 4) {
+      const [anio, mes, dia] = partesBarra;
+      return `${dia.padStart(2, '0')}/${mes.padStart(2, '0')}/${anio}`;
+    }
+
+    return texto;
+  }
+
+  formatearRangoOFechasDDMMAAAA(rango?: string | null): string {
+    if (!rango) return '';
+    const texto = String(rango).trim();
+    if (!texto) return '';
+
+    return texto
+      .replace(
+        /(\d{4})-(\d{2})-(\d{2})/g,
+        (_match, anio: string, mes: string, dia: string) =>
+          `${dia.padStart(2, '0')}/${mes.padStart(2, '0')}/${anio}`
+      )
+      .replace(
+        /(\d{4})\/(\d{2})\/(\d{2})/g,
+        (_match, anio: string, mes: string, dia: string) =>
+          `${dia.padStart(2, '0')}/${mes.padStart(2, '0')}/${anio}`
+      );
+  }
+
+  private limpiarNombreJefe(nombre?: string | null): string {
+    if (!nombre) return '';
+    return String(nombre)
+      .replace(/\s+de\s+alb[ií]zures\b/gi, '')
+      .replace(/\s+/g, ' ')
+      .trim();
+  }
+
+  descargarExcelMensual(): void {
+    if (!this.esUsuarioGestionHumana() || this.generandoExcelMensual()) {
+      return;
+    }
+
+    const mes = (this.mesControlMensual() || this.obtenerMesActualStr()).trim();
+    const u: any = this.usuario();
+    const nombreUsuario = String(
+      u?.nombre_completo ??
+        u?.nombre ??
+        u?.nombre_empleados ??
+        u?.nombre_empleado ??
+        u?.usuario ??
+        ''
+    );
+
+    this.generandoExcelMensual.set(true);
+    this.errorMensaje.set('');
+    this.estadoFeedback.set('');
+
+    const headers = new HttpHeaders({
+      'x-user-nombre': nombreUsuario,
+    });
+
+    this.http
+      .get(`${this.apiUrl}/vacaciones/reporte-mensual`, {
+        params: { mes },
+        headers,
+        responseType: 'blob',
+      })
+      .subscribe({
+        next: (blob: Blob) => {
+          const url = window.URL.createObjectURL(blob);
+          const link = document.createElement('a');
+          link.href = url;
+          const partesMes = mes.split('-');
+          const mesEtiqueta =
+            partesMes.length === 2 ? `${partesMes[1]}-${partesMes[0]}` : mes;
+          link.download = `Control_Vacaciones_${mesEtiqueta}.xlsx`;
+          document.body.appendChild(link);
+          link.click();
+          document.body.removeChild(link);
+          window.URL.revokeObjectURL(url);
+
+          this.generandoExcelMensual.set(false);
+          this.estadoFeedback.set(
+            `Excel mensual de control (${mesEtiqueta}) generado y descargado.`
+          );
+        },
+        error: () => {
+          this.generandoExcelMensual.set(false);
+          this.errorMensaje.set(
+            'No se pudo generar el Excel mensual de control de vacaciones.'
+          );
+        },
+      });
+  }
+
   private normalizarTexto(valor: unknown): string {
     return String(valor ?? '')
       .normalize('NFD')
@@ -346,9 +504,9 @@ export class ProcesoVacacionesComponent implements OnInit {
   }
 
   private resolverJefePorJerarquia(raw: any, nombreColab: string): string {
-    const jefeBackend = String(
-      raw?.jefe_inmediato ?? raw?.nombre_jefe_inmediato ?? ''
-    ).trim();
+    const jefeBackend = this.limpiarNombreJefe(
+      String(raw?.jefe_inmediato ?? raw?.nombre_jefe_inmediato ?? '').trim()
+    );
     if (jefeBackend) return jefeBackend;
 
     const colabNorm = this.normalizarTexto(nombreColab);
@@ -366,20 +524,74 @@ export class ProcesoVacacionesComponent implements OnInit {
     return '';
   }
 
+  private resolverMotivoAusencia(raw: any): string {
+    const directos = [
+      raw?.motivo,
+      raw?.motivo_ausencia,
+      raw?.motivoAusencia,
+      raw?.razon,
+      raw?.razon_ausencia,
+      raw?.tipo_ausencia,
+    ];
+
+    for (const val of directos) {
+      const limpio = String(val ?? '').trim();
+      if (limpio) return limpio;
+    }
+
+    const listas = [raw?.detalle_ausencias, raw?.detalleAusencias, raw?.ausencias];
+    for (const lista of listas) {
+      if (Array.isArray(lista) && lista.length > 0) {
+        const motivosFila = lista
+          .map((item: any) =>
+            typeof item === 'string'
+              ? item.trim()
+              : String(
+                  item?.motivo ??
+                    item?.motivo_ausencia ??
+                    item?.motivoAusencia ??
+                    item?.razon ??
+                    ''
+                ).trim()
+          )
+          .filter(Boolean);
+        if (motivosFila.length > 0) {
+          return Array.from(new Set(motivosFila)).join(' · ');
+        }
+      }
+    }
+
+    const obs = String(raw?.observaciones ?? '').trim();
+    if (obs) return obs;
+
+    return 'Vacaciones';
+  }
+
   private esUsuarioGestionHumana(): boolean {
     const u: any = this.usuario();
-    const rolNorm = this.normalizarTexto(
-      u?.rol ?? u?.rol_tipo ?? u?.tipo_usuario ?? u?.rol_nombre ?? ''
-    );
-    const puestoNorm = this.normalizarTexto(u?.puesto ?? u?.cargo ?? '');
+    if (!u) return false;
 
-    return (
-      rolNorm.includes('gestion humana') ||
-      rolNorm.includes('recursos humanos') ||
-      rolNorm === 'gh' ||
-      rolNorm === 'rrhh' ||
-      puestoNorm.includes('gestion humana')
-    );
+    const candidatos = [
+      u?.nombre_completo,
+      u?.nombre,
+      u?.nombre_empleados,
+      u?.nombre_empleado,
+      u?.usuario,
+      u?.correo,
+      u?.email,
+    ]
+      .map((v) => this.normalizarTexto(v))
+      .filter((v) => v.length > 0);
+
+    return candidatos.some((cand) => {
+      const esIliana =
+        cand.includes('iliana') &&
+        (cand.includes('salazar') || cand.includes('albizures'));
+      const esClaudia =
+        cand.includes('claudia') &&
+        (cand.includes('boror') || cand.includes('ticun'));
+      return esIliana || esClaudia;
+    });
   }
 
   private esJefeInmediatoDeSolicitud(
@@ -485,23 +697,86 @@ export class ProcesoVacacionesComponent implements OnInit {
     return false;
   }
 
+  puedeAbrirCarpeta(item: SolicitudVacacionProceso): boolean {
+    if (!item) return false;
+    return this.esUsuarioGestionHumana() || this.perteneceAlUsuarioActual(item);
+  }
+
+  abrirCarpetaSolicitud(item: SolicitudVacacionProceso): void {
+    const id = Number(item?.id ?? 0);
+    if (!item || !id || this.descargandoCarpeta()) return;
+
+    this.descargandoCarpeta.set(true);
+    this.errorMensaje.set('');
+    this.estadoFeedback.set('');
+
+    this.http
+      .get(`${this.apiUrl}/vacaciones/${id}/carpeta`, {
+        responseType: 'blob',
+      })
+      .subscribe({
+        next: (blob: Blob) => {
+          const url = window.URL.createObjectURL(blob);
+          const link = document.createElement('a');
+          link.href = url;
+          link.download = `Carpeta_Solicitud_${id}.zip`;
+          document.body.appendChild(link);
+          link.click();
+          document.body.removeChild(link);
+          window.URL.revokeObjectURL(url);
+
+          this.descargandoCarpeta.set(false);
+          this.estadoFeedback.set(
+            `Carpeta de la solicitud #${id} generada con la ficha llenada y la evidencia.`
+          );
+        },
+        error: () => {
+          this.descargandoCarpeta.set(false);
+          this.errorMensaje.set(
+            'No se pudo generar la carpeta con la ficha y la evidencia.'
+          );
+        },
+      });
+  }
+
   private normalizarItem(raw: any): SolicitudVacacionProceso {
     const lineaEtapa = String(
       raw?.linea_proceso?.etapa_actual ?? raw?.etapa_flujo ?? ''
     ).toUpperCase();
-    const fechaBase = String(
-      raw?.fecha_solicitud ?? raw?.fecha_disfrute ?? ''
-    ).slice(0, 10);
+
+    const fechaSolicitudRaw = String(
+      raw?.fecha_solicitud_dd_mm_aaaa ??
+        raw?.fecha_solicitud ??
+        raw?.fecha_disfrute ??
+        ''
+    ).trim();
+    const fechaBase = this.formatearFechaDDMMAAAA(fechaSolicitudRaw);
+
+    const rangoRaw = String(
+      raw?.rango_o_fechas ??
+        raw?.fecha_disfrute_dd_mm_aaaa ??
+        raw?.fecha_disfrute ??
+        ''
+    ).trim();
+
+    const rangoCalculado =
+      rangoRaw ||
+      (raw?.fecha_inicio && raw?.fecha_fin
+        ? `${this.formatearFechaDDMMAAAA(raw.fecha_inicio)} - ${this.formatearFechaDDMMAAAA(raw.fecha_fin)}`
+        : '');
 
     const idResuelto = raw?.id ?? raw?.solicitud_id;
 
-    const estadoRaw = String(raw?.estado ?? raw?.estado_constancia ?? '')
+    const estadoRaw = String(raw?.estado ?? '')
       .trim()
       .toLowerCase();
     const estadoJefeRaw = String(raw?.estado_jefe ?? '')
       .trim()
       .toLowerCase();
     const estadoGhRaw = String(raw?.estado_gh ?? '')
+      .trim()
+      .toLowerCase();
+    const estadoEvidenciaRaw = String(raw?.estado_evidencia ?? '')
       .trim()
       .toLowerCase();
 
@@ -517,12 +792,18 @@ export class ProcesoVacacionesComponent implements OnInit {
       lineaEtapa === 'PENDIENTE_GH' ||
       lineaEtapa === 'GESTION_HUMANA';
 
+    const evidenciaAprobadaReal =
+      jefeAprobadoReal &&
+      (ghAprobadoReal ||
+        estadoEvidenciaRaw === 'aprobada' ||
+        Boolean(raw?.evidencia_aprobada));
+
     const evidenciaEnviadaReal =
-      ghAprobadoReal ||
-      Boolean(raw?.evidencia_enviada) ||
-      String(raw?.estado_evidencia ?? '').toLowerCase() === 'enviada' ||
-      lineaEtapa === 'PENDIENTE_GH' ||
-      lineaEtapa === 'GESTION_HUMANA';
+      jefeAprobadoReal &&
+      (evidenciaAprobadaReal ||
+        estadoEvidenciaRaw === 'enviada' ||
+        lineaEtapa === 'PENDIENTE_GH' ||
+        lineaEtapa === 'GESTION_HUMANA');
 
     const estadoJefe: SolicitudVacacionProceso['estado_jefe'] =
       estadoJefeRaw === 'rechazado'
@@ -532,7 +813,11 @@ export class ProcesoVacacionesComponent implements OnInit {
           : 'Pendiente';
 
     const estadoEvidencia: SolicitudVacacionProceso['estado_evidencia'] =
-      evidenciaEnviadaReal ? 'Enviada' : 'Pendiente';
+      evidenciaAprobadaReal
+        ? 'Aprobada'
+        : evidenciaEnviadaReal
+          ? 'Enviada'
+          : 'Pendiente';
 
     const estadoGh: SolicitudVacacionProceso['estado_gh'] =
       estadoGhRaw === 'rechazado'
@@ -563,10 +848,7 @@ export class ProcesoVacacionesComponent implements OnInit {
       raw?.nombre_empleados ??
       '';
 
-    const motivoLimpio =
-      String(raw?.motivo ?? '').trim() ||
-      String(raw?.observaciones ?? '').trim() ||
-      'Vacaciones';
+    const motivoLimpio = this.resolverMotivoAusencia(raw);
 
     return {
       id: idResuelto,
@@ -577,9 +859,7 @@ export class ProcesoVacacionesComponent implements OnInit {
       sucursal: raw?.sucursal ?? raw?.lugar ?? '',
       cargo: raw?.cargo ?? raw?.puesto ?? '',
       fecha_solicitud: fechaBase,
-      rango_o_fechas:
-        raw?.rango_o_fechas ??
-        (raw?.fecha_disfrute ? String(raw.fecha_disfrute).slice(0, 10) : ''),
+      rango_o_fechas: this.formatearRangoOFechasDDMMAAAA(rangoCalculado),
       dias_horas:
         raw?.dias_horas ??
         (raw?.dias_tomados !== undefined ? `${raw.dias_tomados} día(s)` : ''),
@@ -594,6 +874,8 @@ export class ProcesoVacacionesComponent implements OnInit {
             : 1,
       estado_jefe: estadoJefe,
       estado_evidencia: estadoEvidencia,
+      evidencia_aprobada: evidenciaAprobadaReal,
+      estado_constancia: raw?.estado_constancia ?? 'Pendiente',
       estado_gh: estadoGh,
       estado,
       observaciones: raw?.observaciones ?? '',
@@ -616,7 +898,10 @@ export class ProcesoVacacionesComponent implements OnInit {
             ...raw,
             id: raw.id ?? raw.solicitud_id ?? id,
           });
-          if (!this.perteneceAlUsuarioActual(item)) {
+          if (
+            !this.perteneceAlUsuarioActual(item) &&
+            !this.esUsuarioGestionHumana()
+          ) {
             return;
           }
           this.solicitudSeleccionada.set(item);
@@ -647,10 +932,11 @@ export class ProcesoVacacionesComponent implements OnInit {
                   ? res.solicitudes
                   : [];
 
+          const esGh = this.esUsuarioGestionHumana();
           const lista: SolicitudVacacionProceso[] = rawLista
             .map((item: any) => this.normalizarItem(item))
             .filter((item: SolicitudVacacionProceso) =>
-              this.perteneceAlUsuarioActual(item)
+              esGh || this.perteneceAlUsuarioActual(item)
             );
           this.solicitudes.set(lista);
 
@@ -706,33 +992,63 @@ export class ProcesoVacacionesComponent implements OnInit {
     this.mostrarPanelEvidencia.update((v) => !v);
   }
 
+  aprobarEvidencia(): void {
+    const actual = this.solicitudSeleccionada();
+    const id = Number(actual?.id ?? 0);
+    if (!actual || !id) return;
+
+    this.errorMensaje.set('');
+    this.estadoFeedback.set('');
+
+    const actualizada: SolicitudVacacionProceso = {
+      ...actual,
+      estado_jefe: 'Aprobado',
+      estado_evidencia: 'Aprobada',
+      evidencia_aprobada: true,
+      estado: actual.estado === 'Aprobada' ? 'Aprobada' : 'En revisión',
+      etapa_actual: 4,
+    };
+
+    this.solicitudSeleccionada.set(actualizada);
+    this.solicitudes.update((prev) =>
+      prev.map((s) => (Number(s.id) === id ? actualizada : s))
+    );
+    this.estadoFeedback.set(
+      'Evidencia marcada como aprobada para continuar con la validación.'
+    );
+  }
+
   onArchivoEvidenciaSeleccionado(event: Event): void {
     this.errorMensaje.set('');
     const input = event.target as HTMLInputElement;
-    const archivo = input?.files?.[0];
-    if (!archivo) {
+    const files = input?.files ? Array.from(input.files).slice(0, 6) : [];
+    if (files.length === 0) {
+      this.evidenciaArchivos = [];
       this.evidenciaArchivoNombre = '';
       this.evidenciaArchivoTipo = '';
       this.evidenciaBase64 = null;
       return;
     }
 
-    const maxBytes = 3 * 1024 * 1024;
-    if (archivo.size > maxBytes) {
+    const maxBytes = 5 * 1024 * 1024;
+    const archivoPesado = files.find((f) => f.size > maxBytes);
+    if (archivoPesado) {
       input.value = '';
+      this.evidenciaArchivos = [];
       this.evidenciaArchivoNombre = '';
       this.evidenciaArchivoTipo = '';
       this.evidenciaBase64 = null;
       this.errorMensaje.set(
-        'El documento supera el límite de 3 MB. Selecciona un archivo más ligero.'
+        `El archivo "${archivoPesado.name}" supera el límite de 5 MB.`
       );
       return;
     }
 
-    this.evidenciaArchivoNombre = archivo.name;
-    this.evidenciaArchivoTipo = archivo.type || 'application/octet-stream';
+    this.evidenciaArchivos = files;
+    this.evidenciaArchivoNombre = files.map((f) => f.name).join(', ');
+    this.evidenciaArchivoTipo = files[0].type || 'application/octet-stream';
     if (!this.evidenciaNombre.trim()) {
-      this.evidenciaNombre = archivo.name;
+      this.evidenciaNombre = files[0].name;
     }
 
     const reader = new FileReader();
@@ -743,13 +1059,25 @@ export class ProcesoVacacionesComponent implements OnInit {
     reader.onerror = () => {
       this.errorMensaje.set('No se pudo leer el documento seleccionado.');
     };
-    reader.readAsDataURL(archivo);
+    reader.readAsDataURL(files[0]);
+  }
+
+  private limpiarFormularioEvidencia(): void {
+    this.evidenciaNombre = '';
+    this.evidenciaUrl = '';
+    this.evidenciaObservaciones = '';
+    this.evidenciaArchivos = [];
+    this.evidenciaArchivoNombre = '';
+    this.evidenciaArchivoTipo = '';
+    this.evidenciaBase64 = null;
+    this.sinEvidenciaAdjunta = false;
+    this.mostrarPanelEvidencia.set(false);
   }
 
   enviarEvidenciaAGestionHumana(): void {
     const actual = this.solicitudSeleccionada();
     const id = Number(actual?.id ?? 0);
-    if (!actual || !id) return;
+    if (!actual || !id || this.enviandoEvidencia()) return;
 
     const u: any = this.usuario();
     const remitente =
@@ -758,113 +1086,128 @@ export class ProcesoVacacionesComponent implements OnInit {
       actual.nombre_colaborador ||
       'Colaborador';
 
-    const nombreFinal =
-      this.evidenciaNombre.trim() || this.evidenciaArchivoNombre || null;
+    const usuarioId = Number(u?.id ?? u?.usuario_id ?? 0) || null;
+    const obsTexto =
+      this.evidenciaObservaciones.trim() ||
+      this.evidenciaNombre.trim() ||
+      this.evidenciaUrl.trim() ||
+      '';
 
     this.enviandoEvidencia.set(true);
     this.errorMensaje.set('');
     this.estadoFeedback.set('');
 
-    this.http
-      .post<any>(`${this.apiUrl}/vacaciones/${id}/evidencia`, {
-        evidencia_nombre: nombreFinal,
-        evidencia_url: this.evidenciaUrl.trim() || null,
-        evidencia_base64: this.evidenciaBase64,
-        observaciones: this.evidenciaObservaciones.trim() || null,
-        sin_evidencia:
-          this.sinEvidenciaAdjunta && !nombreFinal && !this.evidenciaBase64,
-        enviado_por: remitente,
-      })
-      .subscribe({
-        next: (res) => {
-          const regBackend = res?.registro ?? {};
-          const actualizada: SolicitudVacacionProceso = {
-            ...actual,
-            estado_jefe: 'Aprobado',
-            estado_evidencia: 'Enviada',
-            estado_gh: 'Pendiente',
-            estado: 'En revisión',
-            etapa_actual: 4,
-            observaciones: regBackend?.observaciones ?? actual.observaciones,
-          };
+    const peticion$ =
+      this.evidenciaArchivos.length > 0
+        ? (() => {
+            const formData = new FormData();
+            for (const archivo of this.evidenciaArchivos) {
+              formData.append('evidencias', archivo, archivo.name);
+            }
+            if (obsTexto) {
+              formData.append('observacion', obsTexto);
+            }
+            if (usuarioId) {
+              formData.append('subido_por_usuario_id', String(usuarioId));
+            }
+            formData.append('enviado_por', remitente);
+            return this.http.post<any>(
+              `${this.apiUrl}/vacaciones/${id}/evidencias`,
+              formData
+            );
+          })()
+        : this.http.post<any>(`${this.apiUrl}/vacaciones/${id}/evidencias`, {
+            evidencia_nombre: this.evidenciaNombre.trim() || null,
+            evidencia_url: this.evidenciaUrl.trim() || null,
+            evidencia_base64: this.evidenciaBase64 || null,
+            sin_evidencia_adjunta: this.sinEvidenciaAdjunta,
+            observacion: obsTexto || null,
+            subido_por_usuario_id: usuarioId,
+            enviado_por: remitente,
+          });
 
-          this.solicitudSeleccionada.set(actualizada);
-          this.solicitudes.update((prev) =>
-            prev.map((s) => (Number(s.id) === id ? actualizada : s))
-          );
-          this.evidenciaNombre = '';
-          this.evidenciaUrl = '';
-          this.evidenciaObservaciones = '';
-          this.evidenciaArchivoNombre = '';
-          this.evidenciaArchivoTipo = '';
-          this.evidenciaBase64 = null;
-          this.sinEvidenciaAdjunta = false;
-          this.mostrarPanelEvidencia.set(false);
-          this.enviandoEvidencia.set(false);
-          this.estadoFeedback.set(
-            'Documento y evidencia enviados. La solicitud ya pasó a Gestión Humana para su aprobación final.'
-          );
-        },
-        error: (err) => {
-          this.enviandoEvidencia.set(false);
-          this.errorMensaje.set(
-            err?.error?.message ||
-              'No se pudo enviar la evidencia hacia Gestión Humana.'
-          );
-        },
-      });
+    peticion$.subscribe({
+      next: () => {
+        this.enviandoEvidencia.set(false);
+        this.limpiarFormularioEvidencia();
+
+        const actualizada: SolicitudVacacionProceso = {
+          ...actual,
+          estado_evidencia: 'Enviada',
+          etapa_actual: 4,
+          estado: actual.estado === 'Aprobada' ? 'Aprobada' : 'En revisión',
+        };
+
+        this.solicitudSeleccionada.set(actualizada);
+        this.solicitudes.update((prev) =>
+          prev.map((s) => (Number(s.id) === id ? actualizada : s))
+        );
+        this.estadoFeedback.set(
+          'Evidencia enviada a Gestión Humana correctamente.'
+        );
+        this.cargarSolicitudes();
+      },
+      error: (err) => {
+        this.enviandoEvidencia.set(false);
+        this.errorMensaje.set(
+          err?.error?.message ||
+            err?.error?.error ||
+            'No se pudo enviar la evidencia a Gestión Humana.'
+        );
+      },
+    });
   }
 
   aprobarComoJefeInmediato(): void {
     const actual = this.solicitudSeleccionada();
     const id = Number(actual?.id ?? 0);
-    if (!actual || !id) return;
+    if (!actual || !id || this.procesandoAprobacion()) return;
 
     const u: any = this.usuario();
     const aprobador =
+      this.firmaTextoAprobacion.trim() ||
       u?.nombre_completo ||
       u?.nombre ||
-      actual.jefe_inmediato ||
       'Jefe Inmediato';
 
+    const obs = this.observacionesAprobacion.trim();
+
     this.procesandoAprobacion.set(true);
-    this.estadoFeedback.set('');
     this.errorMensaje.set('');
+    this.estadoFeedback.set('');
+
+    const payload = {
+      accion: 'aprobar_jefe',
+      estado: 'En revisión',
+      estado_jefe: 'Aprobado',
+      firma_jefe: aprobador,
+      aprobado_por_jefe: aprobador,
+      observaciones: obs || actual.observaciones || '',
+    };
 
     this.http
-      .post<any>(`${this.apiUrl}/vacaciones/${id}/aprobar-jefe`, {
-        aprobado_por: aprobador,
-        observaciones: this.observacionesAprobacion.trim() || undefined,
-        firma_texto: this.firmaTextoAprobacion.trim() || aprobador,
-      })
+      .put<any>(`${this.apiUrl}/vacaciones/${id}/aprobar`, payload)
+      .pipe(
+        catchError(() =>
+          this.http.patch<any>(`${this.apiUrl}/vacaciones/${id}`, payload)
+        )
+      )
       .subscribe({
         next: () => {
-          const actualizada: SolicitudVacacionProceso = {
-            ...actual,
-            estado_jefe: 'Aprobado',
-            estado_evidencia: 'Pendiente',
-            estado_gh: 'Pendiente',
-            estado: actual.estado === 'Aprobada' ? 'Aprobada' : 'En revisión',
-            etapa_actual: 3,
-            observaciones:
-              this.observacionesAprobacion.trim() || actual.observaciones,
-          };
-
-          this.solicitudSeleccionada.set(actualizada);
-          this.solicitudes.update((prev) =>
-            prev.map((s) => (Number(s.id) === id ? actualizada : s))
-          );
-          this.observacionesAprobacion = '';
-          this.firmaTextoAprobacion = '';
           this.procesandoAprobacion.set(false);
+          this.firmaTextoAprobacion = '';
+          this.observacionesAprobacion = '';
           this.estadoFeedback.set(
-            'Aprobada por Jefe Inmediato. Regresa al colaborador para subir evidencia si aplica.'
+            `Solicitud #${id} aprobada como Jefe Inmediato.`
           );
+          this.cargarSolicitudes();
         },
-        error: () => {
+        error: (err) => {
           this.procesandoAprobacion.set(false);
           this.errorMensaje.set(
-            'No se pudo registrar la aprobación del Jefe Inmediato.'
+            err?.error?.message ||
+              err?.error?.error ||
+              'No se pudo registrar la aprobación del Jefe Inmediato.'
           );
         },
       });
@@ -873,49 +1216,58 @@ export class ProcesoVacacionesComponent implements OnInit {
   aprobarComoGestionHumana(): void {
     const actual = this.solicitudSeleccionada();
     const id = Number(actual?.id ?? 0);
-    if (!actual || !id) return;
+    if (!actual || !id || this.procesandoAprobacion()) return;
 
     const u: any = this.usuario();
-    const aprobador = u?.nombre_completo || u?.nombre || 'Gestión Humana';
+    const aprobador =
+      this.firmaTextoAprobacion.trim() ||
+      u?.nombre_completo ||
+      u?.nombre ||
+      'Gestión Humana';
+
+    const obs = this.observacionesAprobacion.trim();
 
     this.procesandoAprobacion.set(true);
-    this.estadoFeedback.set('');
     this.errorMensaje.set('');
+    this.estadoFeedback.set('');
+
+    const payload = {
+      accion: 'aprobar_gh',
+      estado: 'Aprobada',
+      estado_jefe: 'Aprobado',
+      estado_evidencia:
+        actual.estado_evidencia === 'Pendiente'
+          ? 'Enviada'
+          : actual.estado_evidencia,
+      estado_gh: 'Aprobado',
+      firma_gh: aprobador,
+      aprobado_por_gh: aprobador,
+      observaciones: obs || actual.observaciones || '',
+    };
 
     this.http
-      .post<any>(`${this.apiUrl}/vacaciones/${id}/aprobar-gh`, {
-        aprobado_por: aprobador,
-        observaciones: this.observacionesAprobacion.trim() || undefined,
-        firma_texto: this.firmaTextoAprobacion.trim() || aprobador,
-      })
+      .put<any>(`${this.apiUrl}/vacaciones/${id}/aprobar`, payload)
+      .pipe(
+        catchError(() =>
+          this.http.patch<any>(`${this.apiUrl}/vacaciones/${id}`, payload)
+        )
+      )
       .subscribe({
         next: () => {
-          const actualizada: SolicitudVacacionProceso = {
-            ...actual,
-            estado_jefe: 'Aprobado',
-            estado_evidencia: 'Enviada',
-            estado_gh: 'Aprobado',
-            estado: 'Aprobada',
-            etapa_actual: 4,
-            observaciones:
-              this.observacionesAprobacion.trim() || actual.observaciones,
-          };
-
-          this.solicitudSeleccionada.set(actualizada);
-          this.solicitudes.update((prev) =>
-            prev.map((s) => (Number(s.id) === id ? actualizada : s))
-          );
-          this.observacionesAprobacion = '';
-          this.firmaTextoAprobacion = '';
           this.procesandoAprobacion.set(false);
+          this.firmaTextoAprobacion = '';
+          this.observacionesAprobacion = '';
           this.estadoFeedback.set(
-            'Solicitud aprobada definitivamente por Gestión Humana.'
+            `Solicitud #${id} aprobada definitivamente por Gestión Humana.`
           );
+          this.cargarSolicitudes();
         },
-        error: () => {
+        error: (err) => {
           this.procesandoAprobacion.set(false);
           this.errorMensaje.set(
-            'No se pudo registrar la aprobación de Gestión Humana.'
+            err?.error?.message ||
+              err?.error?.error ||
+              'No se pudo registrar la aprobación de Gestión Humana.'
           );
         },
       });

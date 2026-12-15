@@ -1,17 +1,31 @@
 import type { Request, Response } from "express";
+import path from "path";
 import { RegistroVacacionesService } from "../service/RegistroVacacionesService.ts";
 import { NotificacionAusenciaService } from "../service/NotificacionAusenciaService.ts";
+import { NotificacionEtapaService } from "../service/NotificacionEtapaService.ts";
+import { AuthService } from "../service/AuthService.ts";
+import { guardarPdfYEvidenciasEnCarpeta } from "../service/generarExpedientePdf.ts";
 
 export class SolicitudController {
   private readonly registroService: RegistroVacacionesService;
   private readonly notificacionService: NotificacionAusenciaService;
+  private readonly etapaService: NotificacionEtapaService;
+  private readonly authService: AuthService;
+  private readonly carpetaExpedientesBase = path.resolve(
+    __dirname,
+    "../../uploads/expedientes"
+  );
 
   constructor(
     registroService = new RegistroVacacionesService(),
-    notificacionService = new NotificacionAusenciaService()
+    notificacionService = new NotificacionAusenciaService(),
+    etapaService = new NotificacionEtapaService(),
+    authService = new AuthService()
   ) {
     this.registroService = registroService;
     this.notificacionService = notificacionService;
+    this.etapaService = etapaService;
+    this.authService = authService;
   }
 
   private extraerNumeroPositivo(valor: unknown): number {
@@ -144,6 +158,18 @@ export class SolicitudController {
   private normalizarPayload(body: any): Record<string, any> {
     const raw = body && typeof body === "object" ? { ...body } : {};
 
+    delete raw.estado;
+    delete raw.estado_constancia;
+    delete raw.estado_aprobacion;
+    delete raw.estado_jefe;
+    delete raw.estado_evidencia;
+    delete raw.evidencia_enviada;
+    delete raw.estado_gh;
+    delete raw.aprobado_por;
+    delete raw.firma_jefe_inmediato;
+    delete raw.firma_gh;
+    delete raw.firma_gestion_humana;
+
     const diasTomados = this.extraerDiasTomados(raw);
     if (diasTomados > 0) {
       raw.dias_tomados = diasTomados;
@@ -175,54 +201,139 @@ export class SolicitudController {
       const payload = this.normalizarPayload(req.body);
       const creado = await this.registroService.crearRegistro(payload as any);
 
+      const creadoObj = (creado ?? {}) as Record<string, any>;
+      const registroObj =
+        creadoObj["registro"] && typeof creadoObj["registro"] === "object"
+          ? (creadoObj["registro"] as Record<string, any>)
+          : {};
+
+      const fuente: Record<string, any> = {
+        ...registroObj,
+        ...creadoObj,
+        ...(payload ?? {}),
+      };
+
+      const solicitudId =
+        Number(
+          creadoObj["id"] ??
+            creadoObj["insertId"] ??
+            registroObj["id"] ??
+            fuente["solicitud_id"] ??
+            0
+        ) || null;
+
+      if (solicitudId) {
+        try {
+          await guardarPdfYEvidenciasEnCarpeta(this.carpetaExpedientesBase, {
+            id: solicitudId,
+            nombre_colaborador:
+              fuente["nombre_colaborador"] ?? fuente["nombre_solicitante"],
+            fecha_solicitud:
+              fuente["fecha_solicitud"] ?? fuente["fecha_disfrute"],
+            sucursal: fuente["sucursal"],
+            cargo: fuente["cargo"],
+            detalle_ausencias: fuente["detalle_ausencias"],
+            seleccion_x: fuente["seleccion_x"],
+            evidencia_descripcion: fuente["evidencia_descripcion"],
+            evidencias: fuente["evidencias"],
+            dias_disponibles_vacaciones:
+              fuente["dias_disponibles_vacaciones"],
+            observaciones: fuente["observaciones"],
+            firma_colaborador: fuente["firma_colaborador"],
+            nombre_jefe_inmediato: fuente["nombre_jefe_inmediato"],
+          });
+        } catch (pdfErr) {
+          console.error("[SolicitudController expediente PDF]:", pdfErr);
+        }
+      }
+
       try {
-        const fuente = {
-          ...(creado?.registro ?? {}),
-          ...(creado ?? {}),
-          ...(payload ?? {}),
-        };
-
-        const solicitudId =
-          Number(
-            creado?.id ??
-              creado?.insertId ??
-              creado?.registro?.id ??
-              fuente?.solicitud_id ??
-              0
-          ) || null;
-
         const empleadoId =
-          Number(fuente?.empleado_id ?? fuente?.empleadoId ?? 0) || null;
+          Number(fuente["empleado_id"] ?? fuente["empleadoId"] ?? 0) || null;
 
         const codigoSolicitante = String(
-          fuente?.codigo_solicitante ??
-            fuente?.codigo_empleado ??
-            fuente?.empleado_codigo ??
-            fuente?.codigo ??
+          fuente["codigo_solicitante"] ??
+            fuente["codigo_empleado"] ??
+            fuente["empleado_codigo"] ??
+            fuente["codigo"] ??
             (empleadoId ? String(empleadoId) : "")
         ).trim();
 
         const nombreSolicitante = String(
-          fuente?.nombre_solicitante ??
-            fuente?.nombre_colaborador ??
-            fuente?.nombre_empleado ??
-            fuente?.empleado_nombre ??
-            fuente?.nombre_completo ??
+          fuente["nombre_solicitante"] ??
+            fuente["nombre_colaborador"] ??
+            fuente["nombre_empleado"] ??
+            fuente["empleado_nombre"] ??
+            fuente["nombre_completo"] ??
             "Colaborador"
         ).trim();
 
         if (codigoSolicitante || empleadoId) {
+          const codigoFinal = codigoSolicitante || String(empleadoId);
+
           await this.notificacionService.crearNotificacionesParaSolicitud({
             solicitud_id: solicitudId,
-            codigo_solicitante: codigoSolicitante || String(empleadoId),
+            codigo_solicitante: codigoFinal,
             nombre_solicitante: nombreSolicitante,
-            sucursal: String(fuente?.sucursal ?? "").trim(),
-            cargo: String(fuente?.cargo ?? "").trim(),
+            sucursal: String(fuente["sucursal"] ?? "").trim(),
+            cargo: String(fuente["cargo"] ?? "").trim(),
             codigo_jefe_inmediato:
-              fuente?.codigo_jefe_inmediato ?? fuente?.jefe_codigo,
+              fuente["codigo_jefe_inmediato"] ?? fuente["jefe_codigo"],
             nombre_jefe_inmediato:
-              fuente?.nombre_jefe_inmediato ?? fuente?.jefe_inmediato,
+              fuente["nombre_jefe_inmediato"] ?? fuente["jefe_inmediato"],
           });
+
+          await this.etapaService.notificarSolicitudCreada({
+            solicitudId,
+            codigoSolicitante: codigoFinal,
+            nombreSolicitante,
+            correoSolicitante:
+              String(
+                fuente["correo_solicitante"] ?? fuente["correo"] ?? ""
+              ).trim() || null,
+            sucursal: String(fuente["sucursal"] ?? "").trim() || null,
+            cargo: String(fuente["cargo"] ?? "").trim() || null,
+            tipoAusencia:
+              String(
+                fuente["tipo_ausencia"] ?? fuente["tipoAusencia"] ?? "Vacaciones"
+              ).trim() || "Vacaciones",
+            fechaDisfrute:
+              String(
+                fuente["fecha_disfrute"] ?? fuente["fechaDisfrute"] ?? ""
+              ).trim() || null,
+            diasTomados: fuente["dias_tomados"] ?? null,
+            jefeNombre:
+              String(
+                fuente["nombre_jefe_inmediato"] ?? fuente["jefe_inmediato"] ?? ""
+              ).trim() || null,
+            jefeCodigo:
+              String(
+                fuente["codigo_jefe_inmediato"] ?? fuente["jefe_codigo"] ?? ""
+              ).trim() || null,
+            companeroNombre:
+              String(
+                fuente["companero_nombre"] ?? fuente["nombre_companero"] ?? ""
+              ).trim() || null,
+            companeroCodigo:
+              String(
+                fuente["companero_codigo"] ?? fuente["codigo_companero"] ?? ""
+              ).trim() || null,
+            observaciones: String(fuente["observaciones"] ?? "").trim() || null,
+            requiereEvidencia: Boolean(fuente["requiere_constancia"]),
+            fechaLimiteEvidencia: fuente["fecha_limite_evidencia"]
+              ? String(fuente["fecha_limite_evidencia"])
+              : null,
+          });
+
+          void this.authService
+            .notificarPorCodigoEmpleado(
+              codigoFinal,
+              "Solicitud registrada / En revisión",
+              `Tu solicitud${solicitudId ? ` #${solicitudId}` : ""} fue registrada y enviada a revisión.`
+            )
+            .catch((err) =>
+              console.error("Error al enviar notificación por correo:", err)
+            );
         }
       } catch (notifErr) {
         console.error("[SolicitudController notificacion]:", notifErr);
@@ -241,6 +352,97 @@ export class SolicitudController {
         mensaje.includes("dias_tomados") ||
         mensaje.includes("no pertenece") ||
         mensaje.includes("Días insuficientes")
+      ) {
+        status = 400;
+      }
+      res.status(status).json({ message: mensaje });
+    }
+  };
+
+  aprobar = async (req: Request, res: Response): Promise<void> => {
+    try {
+      const id = Number(req.params["id"]);
+      if (!Number.isInteger(id) || id <= 0) {
+        res.status(400).json({ message: "ID de solicitud inválido." });
+        return;
+      }
+
+      const body = req.body && typeof req.body === "object" ? req.body : {};
+      const accionNorm = String(body.accion ?? body.estado ?? "")
+        .trim()
+        .toLowerCase();
+      const servicioAny = this.registroService as Record<string, any>;
+
+      const payloadServicio = {
+        ...body,
+        aprobado_por:
+          body.aprobado_por ??
+          body.aprobado_por_jefe ??
+          body.aprobado_por_gh ??
+          body.firma_jefe ??
+          body.firma_gh ??
+          body.firma_texto ??
+          null,
+        firma_texto:
+          body.firma_texto ??
+          body.firma_jefe ??
+          body.firma_gh ??
+          null,
+      };
+
+      let resultado: any;
+
+      if (accionNorm.includes("rechaz")) {
+        if (typeof servicioAny["rechazarSolicitud"] === "function") {
+          resultado = await servicioAny["rechazarSolicitud"](id, payloadServicio);
+        } else if (typeof servicioAny["rechazar"] === "function") {
+          resultado = await servicioAny["rechazar"](id, payloadServicio);
+        } else {
+          resultado = await this.registroService.actualizarRegistro(id, {
+            estado: "Rechazada",
+            ...(body.observaciones ? { observaciones: body.observaciones } : {}),
+          } as any);
+        }
+      } else if (
+        accionNorm.includes("gh") ||
+        accionNorm.includes("gestion") ||
+        accionNorm === "aprobada"
+      ) {
+        if (typeof servicioAny["aprobarPorGestionHumana"] === "function") {
+          resultado = await servicioAny["aprobarPorGestionHumana"](
+            id,
+            payloadServicio
+          );
+        } else if (typeof servicioAny["aprobarGH"] === "function") {
+          resultado = await servicioAny["aprobarGH"](id, payloadServicio);
+        } else {
+          resultado = await this.registroService.aprobarPorJefe(
+            id,
+            payloadServicio
+          );
+        }
+      } else {
+        resultado = await this.registroService.aprobarPorJefe(
+          id,
+          payloadServicio
+        );
+      }
+
+      res.status(200).json(resultado);
+    } catch (error) {
+      const mensaje =
+        error instanceof Error
+          ? error.message
+          : "No se pudo procesar la aprobación de la solicitud.";
+      let status = 500;
+      const msgLower = mensaje.toLowerCase();
+      if (msgLower.includes("no encontrado") || msgLower.includes("no existe")) {
+        status = 404;
+      } else if (
+        msgLower.includes("inválido") ||
+        msgLower.includes("faltan") ||
+        msgLower.includes("ya fue aprobada") ||
+        msgLower.includes("rechazada")
       ) {
         status = 400;
       }

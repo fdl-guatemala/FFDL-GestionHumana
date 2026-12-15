@@ -1,4 +1,5 @@
 import crypto from "node:crypto";
+import type { RowDataPacket } from "mysql2/promise";
 import { pool } from "../config/database.ts";
 import {
   EmpleadoRepository,
@@ -15,7 +16,10 @@ export interface OpcionesFiniquitoInput {
   descontarDias?: boolean;
 }
 
-export interface CrearEmpleadoConUsuarioInput extends CrearEmpleadoInput {
+export interface CrearEmpleadoConUsuarioInput
+  extends Omit<CrearEmpleadoInput, "codigo_empleado"> {
+  codigo_empleado?: string | null;
+  correo?: string | null;
   password?: string;
   rol_id?: number | null;
 }
@@ -36,6 +40,37 @@ export class EmpleadoService {
   ) {
     this.empleadoRepo = empleadoRepo;
     this.periodoVacacionesRepo = periodoVacacionesRepo;
+  }
+
+  async obtenerSiguienteCodigo(lugar?: string): Promise<string> {
+    const sedeLimpia = String(lugar ?? "").trim();
+
+    if (sedeLimpia) {
+      const [rows] = await pool.query<RowDataPacket[]>(
+        `SELECT COALESCE(MAX(CAST(codigo_empleado AS UNSIGNED)), 0) + 1 AS siguiente
+         FROM empleados
+         WHERE codigo_empleado REGEXP '^[0-9]+$'
+           AND LOWER(TRIM(lugar)) = LOWER(TRIM(?))`,
+        [sedeLimpia]
+      );
+      const siguienteSede = Number(
+        (rows[0] as { siguiente?: number })?.siguiente ?? 1
+      );
+      if (siguienteSede > 1) {
+        return String(siguienteSede);
+      }
+    }
+
+    const [rowsGlobal] = await pool.query<RowDataPacket[]>(
+      `SELECT COALESCE(MAX(CAST(codigo_empleado AS UNSIGNED)), 0) + 1 AS siguiente
+       FROM empleados
+       WHERE codigo_empleado REGEXP '^[0-9]+$'`
+    );
+
+    const siguienteGlobal = Number(
+      (rowsGlobal[0] as { siguiente?: number })?.siguiente ?? 1
+    );
+    return String(siguienteGlobal);
   }
 
   async listarEmpleados() {
@@ -102,14 +137,13 @@ export class EmpleadoService {
   }
 
   async crearEmpleado(input: CrearEmpleadoConUsuarioInput) {
-    const codigoLimpio = input.codigo_empleado?.trim();
     const nombreLimpio = input.nombre_completo?.trim();
     const puestoLimpio = input.puesto?.trim();
     const lugarLimpio = input.lugar?.trim();
+    const correoLimpio = String(input.correo ?? "").trim() || null;
     const passwordPlano = input.password ?? "";
 
     if (
-      !codigoLimpio ||
       !nombreLimpio ||
       !puestoLimpio ||
       !lugarLimpio ||
@@ -117,8 +151,13 @@ export class EmpleadoService {
       !passwordPlano.trim()
     ) {
       throw new Error(
-        "Faltan campos obligatorios (codigo_empleado, nombre_completo, puesto, lugar, fecha_ingreso, password)"
+        "Faltan campos obligatorios (nombre_completo, puesto, lugar, fecha_ingreso, password)"
       );
+    }
+
+    let codigoLimpio = String(input.codigo_empleado ?? "").trim();
+    if (!codigoLimpio) {
+      codigoLimpio = await this.obtenerSiguienteCodigo(lugarLimpio);
     }
 
     const existente = await this.empleadoRepo.obtenerPorCodigo(codigoLimpio);
@@ -127,11 +166,14 @@ export class EmpleadoService {
     }
 
     const rolId =
-      typeof input.rol_id === "number" && Number.isInteger(input.rol_id) && input.rol_id > 0
+      typeof input.rol_id === "number" &&
+      Number.isInteger(input.rol_id) &&
+      input.rol_id > 0
         ? input.rol_id
         : ROL_POR_DEFECTO_ID;
 
-    const activo = (input.estado ?? "Activo").toLowerCase() === "inactivo" ? 0 : 1;
+    const activo =
+      (input.estado ?? "Activo").toLowerCase() === "inactivo" ? 0 : 1;
     const passwordHash = hashPassword(passwordPlano);
 
     const connection = await pool.getConnection();
@@ -147,19 +189,21 @@ export class EmpleadoService {
             nombre_completo,
             puesto,
             jefe_inmediato,
+            correo,
             lugar,
             fecha_ingreso,
             fecha_ingreso_prueba,
             fecha_egreso,
             estado
           )
-          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         `,
         [
           codigoLimpio,
           nombreLimpio,
           puestoLimpio,
           input.jefe_inmediato ?? null,
+          correoLimpio,
           lugarLimpio,
           input.fecha_ingreso,
           input.fecha_ingreso_prueba ?? null,
@@ -270,6 +314,62 @@ export class EmpleadoService {
       );
     }
 
+    const periodoActivo =
+      (Array.isArray(periodos)
+        ? periodos.find((p) => Number((p as any)?.dias_disponibles ?? 0) > 0) ??
+          periodos[periodos.length - 1]
+        : null) ?? null;
+
+    const fechaEmision =
+      options?.fechaFiniquito ?? new Date().toISOString().slice(0, 10);
+
+    const periodoAny = (periodoActivo ?? {}) as Record<string, any>;
+    const periodoInicio =
+      periodoAny.fecha_inicio_periodo ??
+      periodoAny.fecha_inicio ??
+      periodoAny.periodo_inicio ??
+      empleado.fecha_ingreso ??
+      fechaEmision;
+
+    const periodoFin =
+      periodoAny.fecha_fin_periodo ??
+      periodoAny.fecha_fin ??
+      periodoAny.periodo_fin ??
+      fechaEmision;
+
+    let fechaSolicitudInicio: unknown = periodoInicio;
+    let fechaSolicitudFin: unknown = periodoFin;
+
+    try {
+      const [solicitudesRows] = await pool.query<RowDataPacket[]>(
+        `SELECT *
+         FROM registros_vacaciones
+         WHERE empleado_id = ?
+         ORDER BY fecha_disfrute ASC, id ASC`,
+        [id]
+      );
+
+      if (Array.isArray(solicitudesRows) && solicitudesRows.length > 0) {
+        const primeraSol = solicitudesRows[0] as Record<string, any>;
+        const ultimaSol = solicitudesRows[
+          solicitudesRows.length - 1
+        ] as Record<string, any>;
+
+        fechaSolicitudInicio =
+          ultimaSol.fecha_disfrute ??
+          ultimaSol.fecha_inicio ??
+          primeraSol.fecha_disfrute ??
+          periodoInicio;
+
+        fechaSolicitudFin =
+          ultimaSol.fecha_fin ??
+          ultimaSol.fecha_disfrute ??
+          fechaSolicitudInicio;
+      }
+    } catch {
+      // Si la tabla o consulta no aplica, conserva periodoInicio / periodoFin
+    }
+
     if (options?.descontarDias) {
       let restantePorDescontar = DIAS_VACACIONES_FINIQUITO;
 
@@ -287,9 +387,6 @@ export class EmpleadoService {
       }
     }
 
-    const fechaEmision =
-      options?.fechaFiniquito ?? new Date().toISOString().slice(0, 10);
-
     return {
       empleado_id: empleado.id,
       codigo_empleado: empleado.codigo_empleado,
@@ -299,6 +396,12 @@ export class EmpleadoService {
       lugar: empleado.lugar,
       fecha_ingreso: empleado.fecha_ingreso,
       fecha_egreso: empleado.fecha_egreso ?? fechaEmision,
+      periodo_inicio: periodoInicio,
+      periodo_fin: periodoFin,
+      fecha_inicio: fechaSolicitudInicio,
+      fecha_fin: fechaSolicitudFin,
+      fecha_solicitud_inicio: fechaSolicitudInicio,
+      fecha_solicitud_fin: fechaSolicitudFin,
       estado: empleado.estado,
       dias_vacaciones_disponibles: totalDiasDisponibles,
       dias_vacaciones_requeridos: DIAS_VACACIONES_FINIQUITO,

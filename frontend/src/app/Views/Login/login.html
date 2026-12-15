@@ -1,35 +1,176 @@
 <div class="login-page">
     <div class="login-panel">
+        <meta charset="UTF-8">
+        <meta name="viewport" content="width=device-width, initial-scale=1.0">
+        <title>Gestión Humana-Login</title>
+        <link rel="icon" type="public/x-icon" href="public/favicon.png">
 
         <!-- Panel de marca (cuadro azul: ahora lleva el logo) -->
-         <div class="login-brand">
+        <div class="login-brand">
             <img src="/logoblanco.png" alt="Logo FFDL" class="brand-logo-img">
-            <p class="login-brand-subtitle">Sistema institucional para la administración de colaboradores, accesos,
-                periodos y registro de vacaciones.
+            <p
+                class="login-brand-subtitle"
+                style="text-align: center; margin: 0 auto; max-width: 320px;"
+            >
+                Sistema institucional de solicitud de vacaciones y ausencias.
             </p>
+        </div>
 
-            <ul class="login-brand-features">
-                <li>✓ Control de empleados y accesos.</li>
-                <li>✓ Gestión de periodos de vacaciones.</li>
-                <li>✓ Registro y consulta en tiempo real.</li>
-            </ul>
-         </div>
-
-         <!-- Panel de Formulario (cuadro gris suave: ahora lleva "Gestión Humana") -->
-          <div class="login-form-panel">
+        <!-- Panel de Formulario (cuadro gris suave: ahora lleva "Gestión Humana") -->
+        <div class="login-form-panel">
             <h1 class="login-brand-title">Gestión Humana</h1>
             <h2 class="login-title">Acceso al Sistema</h2>
             <p class="login-subtitle">Inicie sesión en su cuenta corporativa</p>
-        
-            <form class="login-form" (ngSubmit)="iniciarSesion()">
-                <label class="login-label">Usuario o Codigo</label>
-                <input type="text" placeholder="001" [(ngModel)]="codigo_empleado" name="codigo_empleado">
 
-                <label class="login-label">Contraseña</label>
-                <input type="password" placeholder="••••••••" [(ngModel)]="contrasena" name="contrasena">
-            
-                <button type="submit" class="btn btn-primary login-submit">Iniciar sesión</button>
-            </form>
+            @if (errorMsg()) {
+                <p
+                    class="login-error"
+                    role="alert"
+                    style="color: #b91c1c; background: #fef2f2; border: 1px solid #fecaca; border-radius: 8px; padding: 8px 12px; font-size: 13px; font-weight: 600; margin: 4px 0 10px;"
+                >
+                    {{ errorMsg() }}
+                </p>
+            }
+
+            @if (infoMsg()) {
+                <p
+                    class="login-info"
+                    role="status"
+                    style="color: #0f294a; background: #eff6ff; border: 1px solid #bfdbfe; border-radius: 8px; padding: 8px 12px; font-size: 13px; font-weight: 600; margin: 4px 0 10px;"
+                >
+                    {{ infoMsg() }}
+                </p>
+            }
+
+            @if (paso() === 'login') {
+                <form class="login-form" (ngSubmit)="iniciarSesion()">
+                    <label class="login-label">Usuario o Codigo</label>
+                    <input
+                        type="text"
+                        placeholder="001"
+                        [(ngModel)]="codigo_empleado"
+                        name="codigo_empleado"
+                        [disabled]="cargando()"
+                    >
+
+                    <label class="login-label">Contraseña</label>
+                    <input
+                        type="password"
+                        placeholder="••••••••"
+                        [(ngModel)]="contrasena"
+                        name="contrasena"
+                        [disabled]="cargando()"
+                    >
+
+                    <button
+                        type="submit"
+                        class="btn btn-primary login-submit"
+                        [disabled]="cargando()"
+                    >
+                        {{ cargando() ? 'Iniciando sesión...' : 'Iniciar sesión' }}
+                    </button>
+
+                    <div style="margin-top: 10px; text-align: center;">
+                        <button
+                            type="button"
+                            (click)="olvideContrasena()"
+                            [disabled]="cargando()"
+                            style="background: none; border: none; color: #0f294a; font-size: 13px; font-weight: 600; text-decoration: underline; cursor: pointer; padding: 4px 8px;"
+                        >
+                            {{ cargando() ? 'Enviando correo...' : 'Olvidé mi contraseña' }}
+                        </button>
+                    </div>
+                </form>
+            }
+
+            @if (paso() === 'codigo') {
+                <form class="login-form" (ngSubmit)="verificarCodigo()">
+                    <label class="login-label">Usuario o Codigo</label>
+                    <input
+                        type="text"
+                        [(ngModel)]="codigo_empleado"
+                        name="codigo_empleado_codigo"
+                        [disabled]="true"
+                    >
+
+                    <label class="login-label">Código de verificación</label>
+                    <input
+                        type="text"
+                        placeholder="123456"
+                        [(ngModel)]="codigoVerificacion"
+                        name="codigoVerificacion"
+                        [disabled]="cargando()"
+                    >
+
+                    <button
+                        type="submit"
+                        class="btn btn-primary login-submit"
+                        [disabled]="cargando()"
+                    >
+                        {{ cargando() ? 'Verificando...' : 'Verificar código' }}
+                    </button>
+
+                    <div style="margin-top: 10px; display: flex; justify-content: space-between; gap: 8px;">
+                        <button
+                            type="button"
+                            (click)="olvideContrasena()"
+                            [disabled]="cargando()"
+                            style="background: none; border: none; color: #0f294a; font-size: 12px; font-weight: 600; text-decoration: underline; cursor: pointer;"
+                        >
+                            Reenviar código
+                        </button>
+                        <button
+                            type="button"
+                            (click)="volverAlLogin()"
+                            [disabled]="cargando()"
+                            style="background: none; border: none; color: #475569; font-size: 12px; font-weight: 600; text-decoration: underline; cursor: pointer;"
+                        >
+                            Volver al login
+                        </button>
+                    </div>
+                </form>
+            }
+
+            @if (paso() === 'nueva-clave') {
+                <form class="login-form" (ngSubmit)="guardarNuevaContrasena()">
+                    <label class="login-label">Nueva contraseña</label>
+                    <input
+                        type="password"
+                        placeholder="••••••••"
+                        [(ngModel)]="nuevaContrasena"
+                        name="nuevaContrasena"
+                        [disabled]="cargando()"
+                    >
+
+                    <label class="login-label">Confirmar nueva contraseña</label>
+                    <input
+                        type="password"
+                        placeholder="••••••••"
+                        [(ngModel)]="confirmarContrasena"
+                        name="confirmarContrasena"
+                        [disabled]="cargando()"
+                    >
+
+                    <button
+                        type="submit"
+                        class="btn btn-primary login-submit"
+                        [disabled]="cargando()"
+                    >
+                        {{ cargando() ? 'Guardando...' : 'Guardar nueva contraseña' }}
+                    </button>
+
+                    <div style="margin-top: 10px; text-align: center;">
+                        <button
+                            type="button"
+                            (click)="volverAlLogin()"
+                            [disabled]="cargando()"
+                            style="background: none; border: none; color: #475569; font-size: 12px; font-weight: 600; text-decoration: underline; cursor: pointer;"
+                        >
+                            Volver al login
+                        </button>
+                    </div>
+                </form>
+            }
 
             <div class="login-links">
                 <span class="login-links-sep"></span>

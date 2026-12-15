@@ -8,6 +8,7 @@ import { EmpleadosComponent } from './Views/Empleados/empleados';
 import { AgregarEmpleadoComponent } from './Views/AgregarEmpleado/agregarempleado';
 import { NotificacionesCampanaComponent } from './Views/NotificacionCampana/notificaciones-campana';
 import { AprobarSolicitudesComponent } from './Views/AprobarSolicitudes/aprobar-solicitudes';
+import { RecuperarContrasenaComponent } from './Views/RecuperarContrasena/recuperar-contrasena';
 
 export const routes: Routes = [
   { path: '', redirectTo: 'login', pathMatch: 'full' },
@@ -20,4 +21,5 @@ export const routes: Routes = [
   { path: "agregar", component: AgregarEmpleadoComponent },
   { path: "notificacion", component: NotificacionesCampanaComponent },
   { path: "aprobarsolicitudes", component: AprobarSolicitudesComponent },
+  { path: "recuperar-contrasena", component: RecuperarContrasenaComponent}
 ];

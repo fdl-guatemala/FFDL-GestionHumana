@@ -29,6 +29,8 @@
                 type="text"
                 [(ngModel)]="empleado.codigo_empleado"
                 name="codigo_empleado"
+                [placeholder]="cargandoCodigo ? 'Calculando...' : 'Automático'"
+                readonly
                 required
               />
             </div>
@@ -40,6 +42,18 @@
                 type="text"
                 [(ngModel)]="empleado.nombre_completo"
                 name="nombre_completo"
+                required
+              />
+            </div>
+
+            <div class="ae-field">
+              <label for="correo">Correo electrónico</label>
+              <input
+                id="correo"
+                type="email"
+                [(ngModel)]="empleado.correo"
+                name="correo"
+                placeholder="correo@ffdlguatemala.org"
                 required
               />
             </div>
@@ -57,13 +71,18 @@
 
             <div class="ae-field">
               <label for="lugar">Sede / Lugar</label>
-              <input
+              <select
                 id="lugar"
-                type="text"
                 [(ngModel)]="empleado.lugar"
                 name="lugar"
+                (ngModelChange)="onLugarChange()"
                 required
-              />
+              >
+                <option value="" disabled selected>Selecciona una sede o sucursal</option>
+                <option *ngFor="let sede of sedesDisponibles" [value]="sede">
+                  {{ sede }}
+                </option>
+              </select>
             </div>
 
             <div class="ae-field">
@@ -102,6 +121,7 @@
               <select id="estado" [(ngModel)]="empleado.estado" name="estado">
                 <option value="Activo">Activo</option>
                 <option value="Inactivo">Inactivo</option>
+                <option value="Bloqueado">Bloqueado</option>
               </select>
             </div>
 
@@ -174,17 +194,17 @@
       <hr class="ae-divider" />
 
       <div class="ae-section-box ae-danger-box">
-        <h2 class="ae-section-title">Eliminar empleado por código</h2>
+        <h2 class="ae-section-title">Bloquear empleado por código</h2>
 
         <div class="ae-delete-row">
           <div class="ae-field ae-delete-input">
-            <label for="codigo_eliminar">Código de empleado</label>
+            <label for="codigo_bloquear">Código de empleado</label>
             <input
-              id="codigo_eliminar"
+              id="codigo_bloquear"
               type="text"
               [(ngModel)]="codigoEliminar"
               name="codigoEliminar"
-              placeholder="Ej. EMP-001"
+              placeholder="Ej. 406"
             />
           </div>
 
@@ -194,7 +214,7 @@
             (click)="eliminarPorCodigo()"
             [disabled]="eliminando"
           >
-            {{ eliminando ? 'Eliminando...' : 'Eliminar por código' }}
+            {{ eliminando ? 'Bloqueando...' : 'Bloquear empleado' }}
           </button>
         </div>
 

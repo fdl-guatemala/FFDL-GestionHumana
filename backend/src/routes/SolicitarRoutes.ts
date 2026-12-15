@@ -6,6 +6,9 @@ const solicitudController = new SolicitudController();
 
 router.get("/", solicitudController.listar);
 router.post("/", solicitudController.crear);
+router.put("/:id/aprobar", solicitudController.aprobar);
+router.put("/:id", solicitudController.aprobar);
+router.patch("/:id", solicitudController.aprobar);
 
 export const solicitudRoutes = router;
 export default router;

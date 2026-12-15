@@ -2,6 +2,26 @@ import { pool } from "../config/database.ts";
 import type { RowDataPacket, ResultSetHeader } from "mysql2/promise";
 
 export class UsuarioRepository {
+  private tieneColumnaActivoCache: boolean | null = null;
+
+  private async tieneColumnaActivo(): Promise<boolean> {
+    if (this.tieneColumnaActivoCache !== null) {
+      return this.tieneColumnaActivoCache;
+    }
+
+    try {
+      const [rows] = await pool.query<RowDataPacket[]>(
+        "SHOW COLUMNS FROM usuarios LIKE 'activo'"
+      );
+      const existe = Array.isArray(rows) && rows.length > 0;
+      this.tieneColumnaActivoCache = existe;
+      return existe;
+    } catch {
+      this.tieneColumnaActivoCache = false;
+      return false;
+    }
+  }
+
   async buscarPorCodigo(codigo_empleado: string | number) {
     const codigoLimpio = String(codigo_empleado).trim();
     const [rows] = await pool.query<RowDataPacket[]>(
@@ -100,10 +120,62 @@ export class UsuarioRepository {
       [codigo, clave, estado, id]
     );
 
+    if (datos.activo !== undefined && (await this.tieneColumnaActivo())) {
+      await pool.query<ResultSetHeader>(
+        "UPDATE usuarios SET activo = ? WHERE id = ?",
+        [Boolean(datos.activo) ? 1 : 0, id]
+      );
+    }
+
     return await this.buscarPorId(id);
   }
 
+  async cambiarEstado(id: number, bloqueado: boolean) {
+    const actual = await this.buscarPorId(id);
+    if (!actual) return null;
+
+    const nuevoEstado = bloqueado ? "bloqueado" : "activo";
+    const activoValor = bloqueado ? 0 : 1;
+
+    await pool.query<ResultSetHeader>(
+      "UPDATE usuarios SET estado_cuenta = ? WHERE id = ?",
+      [nuevoEstado, id]
+    );
+
+    if (await this.tieneColumnaActivo()) {
+      await pool.query<ResultSetHeader>(
+        "UPDATE usuarios SET activo = ? WHERE id = ?",
+        [activoValor, id]
+      );
+    }
+
+    return await this.buscarPorId(id);
+  }
+
+  async bloquear(id: number) {
+    return await this.cambiarEstado(id, true);
+  }
+
+  async activar(id: number) {
+    return await this.cambiarEstado(id, false);
+  }
+
   async eliminar(id: number) {
-    await pool.query<ResultSetHeader>("DELETE FROM usuarios WHERE id = ?", [id]);
+    const actual = await this.buscarPorId(id);
+    if (!actual) return null;
+
+    await pool.query<ResultSetHeader>(
+      "UPDATE usuarios SET estado_cuenta = 'bloqueado' WHERE id = ?",
+      [id]
+    );
+
+    if (await this.tieneColumnaActivo()) {
+      await pool.query<ResultSetHeader>(
+        "UPDATE usuarios SET activo = 0 WHERE id = ?",
+        [id]
+      );
+    }
+
+    return await this.buscarPorId(id);
   }
 }

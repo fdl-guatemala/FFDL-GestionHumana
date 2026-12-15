@@ -4,14 +4,17 @@ import { AuthController } from "../controllers/AuthController.ts";
 class AuthRoutes {
     public router: Router = Router();
     private controller: AuthController = new AuthController();
-    
-    constructor(){
+
+    constructor() {
         this.config();
     }
 
-    private config(): void{
+    private config(): void {
         this.router.post("/login", this.controller.login);
         this.router.post("/registro", this.controller.registro);
+        this.router.post("/recuperar/solicitar", this.controller.solicitarCodigoRecuperacion);
+        this.router.post("/recuperar/verificar", this.controller.verificarCodigoRecuperacion);
+        this.router.post("/recuperar/restablecer", this.controller.restablecerContrasena);
     }
 }
 

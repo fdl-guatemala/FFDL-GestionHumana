@@ -24,8 +24,8 @@
           <input type="text" [(ngModel)]="nombreColaborador" name="nombreColaborador" readonly />
         </div>
         <div class="sv-meta-item">
-          <label>Fecha:</label>
-          <input type="date" [(ngModel)]="fechaActual" name="fechaActual" readonly />
+          <label>Fecha (dd/mm/aaaa):</label>
+          <input type="text" [(ngModel)]="fechaActualFormateada" name="fechaActualFormateada" readonly />
         </div>
         <div class="sv-meta-item">
           <label>Sucursal:</label>
@@ -46,11 +46,11 @@
         <table class="sv-table" style="width: 100%; min-width: 1020px; border-collapse: separate; border-spacing: 0;">
           <thead>
             <tr>
-              <th style="min-width: 165px; padding: 14px 12px; font-size: 14px;">Fecha de ausencia</th>
+              <th style="min-width: 185px; padding: 14px 12px; font-size: 14px;">Fecha de ausencia (dd/mm/aaaa)</th>
               <th style="min-width: 245px; padding: 14px 12px; font-size: 14px;">Horario de ausencia</th>
               <th style="min-width: 250px; padding: 14px 12px; font-size: 14px;">Número de días u horas solicitadas</th>
-              <th style="min-width: 195px; padding: 14px 12px; font-size: 14px;">Motivo</th>
-              <th style="min-width: 230px; padding: 14px 12px; font-size: 14px;">Tipo de permiso</th>
+              <th style="min-width: 215px; padding: 14px 12px; font-size: 14px;">Tipo de permiso</th>
+              <th style="min-width: 240px; padding: 14px 12px; font-size: 14px;">Motivo</th>
               <th class="sv-col-action" style="width: 48px;"></th>
             </tr>
           </thead>
@@ -64,11 +64,18 @@
                   style="width: 100%; height: 44px; padding: 8px 10px; border: 1px solid #cbd5e1; border-radius: 8px; background: #fff; color: #0f294a; font-size: 14px;"
                   required
                 />
+                <div
+                  *ngIf="fila.fecha_ausencia"
+                  style="margin-top: 4px; font-size: 12px; font-weight: 600; color: #334155;"
+                >
+                  {{ formatearFechaDDMMAAAA(fila.fecha_ausencia) }}
+                </div>
               </td>
               <td style="padding: 14px 10px;">
                 <select
                   [(ngModel)]="fila.horario_ausencia"
                   [name]="'horario_ausencia_' + i"
+                  (change)="alCambiarHorarioFila(i, fila.horario_ausencia)"
                   style="width: 100%; height: 44px; padding: 8px 12px; border: 1px solid #cbd5e1; border-radius: 8px; background: #fff; color: #0f294a; font-size: 14px;"
                 >
                   <option *ngFor="let hor of opcionesHorarioLista" [value]="hor">
@@ -90,7 +97,7 @@
                     type="number"
                     min="0.5"
                     [step]="fila.unidad_tiempo === 'horas' ? '1' : '0.5'"
-                    [ngModel]="fila.cantidad_solicitada"
+                    [(ngModel)]="fila.cantidad_solicitada"
                     (ngModelChange)="alCambiarCantidadDirecta(i, $event)"
                     [name]="'cantidad_solicitada_' + i"
                     style="width: 74px; height: 44px; padding: 8px 6px; border: 1px solid #cbd5e1; border-radius: 8px; text-align: center; background: #fff; color: #0f294a; font-size: 15px; font-weight: 700;"
@@ -105,7 +112,7 @@
                     +
                   </button>
                   <select
-                    [ngModel]="fila.unidad_tiempo"
+                    [(ngModel)]="fila.unidad_tiempo"
                     (ngModelChange)="alCambiarUnidadFila(i, $event)"
                     [name]="'unidad_tiempo_' + i"
                     style="height: 44px; padding: 8px 10px; border: 1px solid #cbd5e1; border-radius: 8px; background: #fff; color: #0f294a; font-size: 14px;"
@@ -117,24 +124,25 @@
               </td>
               <td style="padding: 14px 10px;">
                 <select
-                  [(ngModel)]="fila.motivo"
-                  [name]="'motivo_' + i"
-                  (ngModelChange)="alCambiarMotivoFila(i, $event)"
+                  [(ngModel)]="fila.tipo_permiso"
+                  [name]="'tipo_permiso_' + i"
+                  (ngModelChange)="alCambiarTipoPermisoFila(i, $event)"
                   style="width: 100%; height: 44px; padding: 8px 12px; border: 1px solid #cbd5e1; border-radius: 8px; background: #fff; color: #0f294a; font-size: 14px;"
                 >
-                  <option *ngFor="let op of opcionesMotivoLista" [value]="op">
-                    {{ op }}
+                  <option *ngFor="let permiso of opcionesTipoPermisoLista" [value]="permiso">
+                    {{ permiso }}
                   </option>
                 </select>
               </td>
               <td style="padding: 14px 10px;">
                 <select
-                  [(ngModel)]="fila.tipo_permiso"
-                  [name]="'tipo_permiso_' + i"
+                  [(ngModel)]="fila.motivo"
+                  [name]="'motivo_' + i"
+                  (ngModelChange)="alCambiarMotivoFila(i, $event)"
                   style="width: 100%; height: 44px; padding: 8px 12px; border: 1px solid #cbd5e1; border-radius: 8px; background: #fff; color: #0f294a; font-size: 14px;"
                 >
-                  <option *ngFor="let permiso of opcionesTipoPermisoLista" [value]="permiso">
-                    {{ permiso }}
+                  <option *ngFor="let op of obtenerMotivosPorTipoPermiso(fila.tipo_permiso)" [value]="op">
+                    {{ op }}
                   </option>
                 </select>
               </td>
@@ -268,18 +276,28 @@
       <!-- Importante: días disponibles y observaciones -->
       <div class="sv-important-box">
         <div class="sv-important-title">Importante:</div>
-        <div class="sv-disponibles-row">
+        <div class="sv-disponibles-row" style="display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap;">
           <label for="diasDisponibles">
             Anotar número de días disponibles de vacaciones a fecha del formato:
           </label>
-          <input
-            id="diasDisponibles"
-            type="number"
-            min="0"
-            step="0.5"
-            [(ngModel)]="diasDisponiblesVacaciones"
-            name="diasDisponiblesVacaciones"
-          />
+          <div style="display: flex; align-items: center; gap: 10px;">
+            <input
+              id="diasDisponibles"
+              type="number"
+              min="0"
+              step="0.01"
+              [(ngModel)]="diasDisponiblesVacaciones"
+              name="diasDisponiblesVacaciones"
+              placeholder="0.00"
+              style="width: 140px; padding: 8px 10px; border: 1px solid #cbd5e1; border-radius: 8px; background: #fff; color: #0f294a; font-weight: 700; text-align: right;"
+            />
+            <span
+              *ngIf="diasDisponiblesVacaciones !== null && diasDisponiblesVacaciones !== undefined"
+              style="font-size: 13px; font-weight: 700; color: #0f294a;"
+            >
+              ({{ diasDisponiblesVacaciones | number:'1.2-2' }} días)
+            </span>
+          </div>
         </div>
 
         <div class="sv-obs-wrap">
@@ -309,6 +327,13 @@
               (touchend)="finalizarTrazo()"
             ></canvas>
           </div>
+          <img
+            *ngIf="firmaColaborador"
+            [src]="firmaColaborador"
+            alt="Firma del colaborador"
+            class="firma-img"
+            style="max-height: 70px; margin-top: 8px; object-fit: contain;"
+          />
           <div style="margin-top: 6px; display: flex; justify-content: flex-end; width: 100%;">
             <button
               type="button"
@@ -344,6 +369,13 @@
               (touchend)="finalizarTrazoJefe()"
             ></canvas>
           </div>
+          <img
+            *ngIf="firmaJefeInmediato"
+            [src]="firmaJefeInmediato"
+            alt="Firma del jefe inmediato"
+            class="firma-img"
+            style="max-height: 70px; margin-top: 8px; object-fit: contain;"
+          />
           <div style="margin-top: 6px; display: flex; justify-content: flex-end; width: 100%;">
             <button
               type="button"
@@ -363,6 +395,33 @@
             readonly
           />
           <span class="sv-sig-caption">Nombre de jefe inmediato</span>
+        </div>
+      </div>
+
+      <!-- Dos cuadros de Código QR (Colaborador y Jefe Inmediato) -->
+      <div class="sv-signatures-grid" style="margin-top: 18px;">
+        <div class="sv-sig-block" style="display: flex; flex-direction: column; align-items: center;">
+          <div style="width: 120px; height: 120px; border: 1.5px solid #0f294a; border-radius: 8px; background: #fff; display: flex; align-items: center; justify-content: center; overflow: hidden;">
+            <img
+              [src]="qrColaboradorSrc || '/qr.png'"
+              alt="Código QR Colaborador"
+              class="qr-img"
+              style="width: 100%; height: 100%; object-fit: contain; padding: 6px;"
+            />
+          </div>
+          <span class="sv-sig-caption" style="margin-top: 6px;">QR Colaborador</span>
+        </div>
+
+        <div class="sv-sig-block" style="display: flex; flex-direction: column; align-items: center;">
+          <div style="width: 120px; height: 120px; border: 1.5px solid #0f294a; border-radius: 8px; background: #fff; display: flex; align-items: center; justify-content: center; overflow: hidden;">
+            <img
+              [src]="qrJefeSrc || '/qr.png'"
+              alt="Código QR Jefe Inmediato"
+              class="qr-img"
+              style="width: 100%; height: 100%; object-fit: contain; padding: 6px;"
+            />
+          </div>
+          <span class="sv-sig-caption" style="margin-top: 6px;">QR Vo. Bo. Jefe inmediato</span>
         </div>
       </div>
 

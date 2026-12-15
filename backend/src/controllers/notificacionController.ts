@@ -3,23 +3,33 @@ import { pool } from "../config/database.ts";
 import type { RowDataPacket } from "mysql2/promise";
 import { RegistroVacacionesService } from "../service/RegistroVacacionesService.ts";
 import { NotificacionAusenciaService } from "../service/NotificacionAusenciaService.ts";
+import { NotificacionEtapaService } from "../service/NotificacionEtapaService.ts";
 
 export class RegistroVacacionesController {
   private readonly registroService: RegistroVacacionesService;
   private readonly notificacionService: NotificacionAusenciaService;
+  private readonly etapaService: NotificacionEtapaService;
 
   constructor(
     registroService = new RegistroVacacionesService(),
-    notificacionService = new NotificacionAusenciaService()
+    notificacionService = new NotificacionAusenciaService(),
+    etapaService = new NotificacionEtapaService()
   ) {
     this.registroService = registroService;
     this.notificacionService = notificacionService;
+    this.etapaService = etapaService;
   }
 
-  private async buscarPeriodoIdPorEmpleado(empleadoId: number): Promise<number | null> {
+  private async buscarPeriodoIdPorEmpleado(
+    empleadoId: number
+  ): Promise<number | null> {
     if (!Number.isInteger(empleadoId) || empleadoId <= 0) return null;
 
-    const tablasCandidatas = ["periodos_vacaciones", "vacaciones_periodos", "periodo_vacaciones"];
+    const tablasCandidatas = [
+      "periodos_vacaciones",
+      "vacaciones_periodos",
+      "periodo_vacaciones",
+    ];
     for (const tabla of tablasCandidatas) {
       try {
         const [rows] = await pool.query<RowDataPacket[]>(
@@ -140,13 +150,17 @@ export class RegistroVacacionesController {
   }
 
   private extraerDatosSolicitante(reqBody: any, creado: any) {
-    const fuente = { ...(creado ?? {}), ...(reqBody ?? {}) };
+    const registroObj =
+      creado?.registro && typeof creado.registro === "object"
+        ? creado.registro
+        : {};
+    const fuente = { ...registroObj, ...(creado ?? {}), ...(reqBody ?? {}) };
 
     const solicitudId =
       Number(
         creado?.id ??
           creado?.insertId ??
-          creado?.registro?.id ??
+          registroObj?.id ??
           fuente?.solicitud_id ??
           0
       ) || null;
@@ -176,6 +190,10 @@ export class RegistroVacacionesController {
       fuente?.cargo ?? fuente?.puesto ?? fuente?.rol ?? ""
     ).trim();
 
+    const tipoAusencia = String(
+      fuente?.tipo_ausencia ?? fuente?.tipoAusencia ?? "Vacaciones"
+    ).trim();
+
     const fechaDisfrute = String(
       fuente?.fecha_disfrute ?? fuente?.fecha_inicio ?? fuente?.fechaInicio ?? ""
     ).trim();
@@ -184,6 +202,16 @@ export class RegistroVacacionesController {
 
     const diasTomados =
       fuente?.dias_tomados ?? fuente?.diasTomados ?? fuente?.dias ?? "";
+
+    const requiereEvidencia = Boolean(
+      fuente?.requiere_constancia ??
+        fuente?.requiereEvidencia ??
+        (tipoAusencia && !/vacacion/i.test(tipoAusencia))
+    );
+
+    const fechaLimiteEvidencia = fuente?.fecha_limite_evidencia
+      ? String(fuente.fecha_limite_evidencia)
+      : null;
 
     const partesResumen: string[] = [];
     if (fechaDisfrute && fechaFin && fechaDisfrute !== fechaFin) {
@@ -201,8 +229,19 @@ export class RegistroVacacionesController {
       nombreSolicitante,
       sucursal,
       cargo,
-      codigoJefe: fuente?.codigo_jefe_inmediato ?? fuente?.jefe_codigo,
-      nombreJefe: fuente?.nombre_jefe_inmediato ?? fuente?.jefe_inmediato,
+      tipoAusencia,
+      fechaDisfrute:
+        fechaDisfrute && fechaFin && fechaDisfrute !== fechaFin
+          ? `${fechaDisfrute} al ${fechaFin}`
+          : fechaDisfrute || null,
+      diasTomados: diasTomados !== "" ? diasTomados : null,
+      codigoJefe: fuente?.codigo_jefe_inmediato ?? fuente?.jefe_codigo ?? null,
+      nombreJefe: fuente?.nombre_jefe_inmediato ?? fuente?.jefe_inmediato ?? null,
+      observaciones: fuente?.observaciones
+        ? String(fuente.observaciones).trim()
+        : null,
+      requiereEvidencia,
+      fechaLimiteEvidencia,
       detalleResumen: partesResumen.join(" · ") || undefined,
     };
   }
@@ -223,6 +262,17 @@ export class RegistroVacacionesController {
       .toLowerCase();
 
     return raw === "rechazado" || raw === "rechazar" ? "rechazado" : "aprobado";
+  }
+
+  private extraerComentario(reqBody: any): string | undefined {
+    const texto = String(
+      reqBody?.comentario ??
+        reqBody?.observacion ??
+        reqBody?.observaciones ??
+        reqBody?.motivo ??
+        ""
+    ).trim();
+    return texto || undefined;
   }
 
   listar = async (_req: Request, res: Response): Promise<void> => {
@@ -295,6 +345,22 @@ export class RegistroVacacionesController {
             codigo_jefe_inmediato: datos.codigoJefe,
             nombre_jefe_inmediato: datos.nombreJefe,
             detalle_resumen: datos.detalleResumen,
+          });
+
+          await this.etapaService.notificarSolicitudCreada({
+            solicitudId: datos.solicitudId,
+            codigoSolicitante: datos.codigoSolicitante,
+            nombreSolicitante: datos.nombreSolicitante,
+            sucursal: datos.sucursal || null,
+            cargo: datos.cargo || null,
+            tipoAusencia: datos.tipoAusencia,
+            fechaDisfrute: datos.fechaDisfrute,
+            diasTomados: datos.diasTomados,
+            jefeNombre: datos.nombreJefe,
+            jefeCodigo: datos.codigoJefe,
+            observaciones: datos.observaciones,
+            requiereEvidencia: datos.requiereEvidencia,
+            fechaLimiteEvidencia: datos.fechaLimiteEvidencia,
           });
         }
       } catch (notifError) {
@@ -389,14 +455,42 @@ export class RegistroVacacionesController {
       }
 
       const resultado = await this.registroService.aprobarPorJefe(id, req.body);
+      const accion = this.extraerEstadoResolucion(req.body, resultado);
 
       try {
         const notificacionId = Number(req.body?.notificacion_id ?? 0);
-        const accion = this.extraerEstadoResolucion(req.body, resultado);
         if (notificacionId > 0) {
           await this.notificacionService.resolverNotificacion(
             notificacionId,
             accion
+          );
+        }
+
+        const datos = this.extraerDatosSolicitante(req.body, {
+          id,
+          ...(resultado ?? {}),
+        });
+
+        if (datos.codigoSolicitante) {
+          await this.etapaService.notificarResolucionJefe(
+            {
+              solicitudId: datos.solicitudId ?? id,
+              codigoSolicitante: datos.codigoSolicitante,
+              nombreSolicitante: datos.nombreSolicitante,
+              sucursal: datos.sucursal || null,
+              cargo: datos.cargo || null,
+              tipoAusencia: datos.tipoAusencia,
+              fechaDisfrute: datos.fechaDisfrute,
+              diasTomados: datos.diasTomados,
+              jefeNombre: datos.nombreJefe,
+              jefeCodigo: datos.codigoJefe,
+              observaciones: datos.observaciones,
+              requiereEvidencia:
+                accion === "aprobado" ? datos.requiereEvidencia : false,
+              fechaLimiteEvidencia: datos.fechaLimiteEvidencia,
+            },
+            accion === "aprobado",
+            this.extraerComentario(req.body)
           );
         }
       } catch (notifError) {
@@ -433,14 +527,41 @@ export class RegistroVacacionesController {
         id,
         req.body
       );
+      const accion = this.extraerEstadoResolucion(req.body, resultado);
 
       try {
         const notificacionId = Number(req.body?.notificacion_id ?? 0);
-        const accion = this.extraerEstadoResolucion(req.body, resultado);
         if (notificacionId > 0) {
           await this.notificacionService.resolverNotificacion(
             notificacionId,
             accion
+          );
+        }
+
+        const datos = this.extraerDatosSolicitante(req.body, {
+          id,
+          ...(resultado ?? {}),
+        });
+
+        if (datos.codigoSolicitante) {
+          await this.etapaService.notificarResolucionGestionHumana(
+            {
+              solicitudId: datos.solicitudId ?? id,
+              codigoSolicitante: datos.codigoSolicitante,
+              nombreSolicitante: datos.nombreSolicitante,
+              sucursal: datos.sucursal || null,
+              cargo: datos.cargo || null,
+              tipoAusencia: datos.tipoAusencia,
+              fechaDisfrute: datos.fechaDisfrute,
+              diasTomados: datos.diasTomados,
+              jefeNombre: datos.nombreJefe,
+              jefeCodigo: datos.codigoJefe,
+              observaciones: datos.observaciones,
+              requiereEvidencia: datos.requiereEvidencia,
+              fechaLimiteEvidencia: datos.fechaLimiteEvidencia,
+            },
+            accion === "aprobado",
+            this.extraerComentario(req.body)
           );
         }
       } catch (notifError) {
