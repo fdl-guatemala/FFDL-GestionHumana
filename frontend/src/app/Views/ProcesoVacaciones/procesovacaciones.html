@@ -26,6 +26,14 @@
           >
             {{ generandoExcelMensual() ? 'Generando Excel...' : 'Generar Excel mensual' }}
           </button>
+          <button
+            type="button"
+            class="pv-btn-yellow"
+            [disabled]="generandoReporteGeneral()"
+            (click)="descargarReporteGeneral()"
+          >
+            {{ generandoReporteGeneral() ? 'Generando ZIP...' : 'Descargar reporte general (.zip)' }}
+          </button>
         </ng-container>
 
         <a routerLink="/home" class="pv-btn-outline">← Volver al Home</a>

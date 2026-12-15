@@ -1,10 +1,15 @@
 import type { Request, Response } from "express";
 import path from "path";
+import { fileURLToPath } from "node:url";
 import { RegistroVacacionesService } from "../service/RegistroVacacionesService.ts";
 import { NotificacionAusenciaService } from "../service/NotificacionAusenciaService.ts";
 import { NotificacionEtapaService } from "../service/NotificacionEtapaService.ts";
 import { AuthService } from "../service/AuthService.ts";
 import { guardarPdfYEvidenciasEnCarpeta } from "../service/generarExpedientePdf.ts";
+import { generarReporteGeneralZip } from "../service/generarReporteGeneralZip.ts";
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
 
 export class SolicitudController {
   private readonly registroService: RegistroVacacionesService;
@@ -459,6 +464,43 @@ export class SolicitudController {
         error instanceof Error
           ? error.message
           : "Error al listar solicitudes";
+      res.status(500).json({ message: mensaje });
+    }
+  };
+
+  descargarReporteGeneral = async (
+    req: Request,
+    res: Response
+  ): Promise<void> => {
+    try {
+      const fechaCorteIso =
+        typeof req.query["fechaCorte"] === "string"
+          ? req.query["fechaCorte"].trim()
+          : undefined;
+
+      const { stream, nombreArchivo } = await generarReporteGeneralZip({
+        fechaCorteIso,
+      });
+
+      res.setHeader("Content-Type", "application/zip");
+      res.setHeader(
+        "Content-Disposition",
+        `attachment; filename="${nombreArchivo}"`
+      );
+
+      stream.on("error", (err) => {
+        console.error("[SolicitudController descargarReporteGeneral]:", err);
+        if (!res.headersSent) {
+          res.status(500).json({ message: "Error al generar el archivo ZIP." });
+        }
+      });
+
+      stream.pipe(res);
+    } catch (error) {
+      const mensaje =
+        error instanceof Error
+          ? error.message
+          : "Error al descargar el reporte general";
       res.status(500).json({ message: mensaje });
     }
   };

@@ -56,6 +56,7 @@ export class ProcesoVacacionesComponent implements OnInit {
   readonly procesandoAprobacion = signal<boolean>(false);
   readonly descargandoCarpeta = signal<boolean>(false);
   readonly generandoExcelMensual = signal<boolean>(false);
+  readonly generandoReporteGeneral = signal<boolean>(false);
   readonly mostrarPanelEvidencia = signal<boolean>(false);
   readonly enviandoEvidencia = signal<boolean>(false);
   readonly errorMensaje = signal<string>('');
@@ -491,6 +492,57 @@ export class ProcesoVacacionesComponent implements OnInit {
           );
         },
       });
+  }
+
+  descargarReporteGeneral(): void {
+    if (!this.esUsuarioGestionHumana() || this.generandoReporteGeneral()) {
+      return;
+    }
+
+    const u: any = this.usuario();
+    const nombreUsuario = String(
+      u?.nombre_completo ??
+        u?.nombre ??
+        u?.nombre_empleados ??
+        u?.nombre_empleado ??
+        u?.usuario ??
+        ''
+    );
+
+    this.generandoReporteGeneral.set(true);
+    this.errorMensaje.set('');
+    this.estadoFeedback.set('');
+
+    const headers = new HttpHeaders({
+      'x-user-nombre': nombreUsuario,
+    });
+
+    const url = `${this.apiUrl}/solicitudes/reporte-general/zip`;
+
+    this.http.get(url, { headers, responseType: 'blob' }).subscribe({
+      next: (blob: Blob) => {
+        const enlace = document.createElement('a');
+        const objectUrl = URL.createObjectURL(blob);
+        enlace.href = objectUrl;
+        enlace.download = 'Reporte_General_Gestion_Humana.zip';
+        document.body.appendChild(enlace);
+        enlace.click();
+        document.body.removeChild(enlace);
+        URL.revokeObjectURL(objectUrl);
+
+        this.generandoReporteGeneral.set(false);
+        this.estadoFeedback.set(
+          'Reporte general (.zip) descargado correctamente.'
+        );
+      },
+      error: (err) => {
+        console.error('Error al descargar reporte ZIP:', err);
+        this.generandoReporteGeneral.set(false);
+        this.errorMensaje.set(
+          'No se pudo descargar el reporte general (.zip).'
+        );
+      },
+    });
   }
 
   private normalizarTexto(valor: unknown): string {

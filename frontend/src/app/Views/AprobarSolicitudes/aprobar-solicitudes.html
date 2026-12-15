@@ -21,6 +21,15 @@
           {{ exportandoReporte() ? 'Generando reporte...' : 'Generar reporte' }}
         </button>
         <button
+          *ngIf="esRrhh()"
+          type="button"
+          class="as-btn-yellow"
+          [disabled]="cargando() || exportandoZip()"
+          (click)="descargarReporteGeneralZip()"
+        >
+          {{ exportandoZip() ? 'Generando ZIP...' : 'Descargar ZIP carpetas' }}
+        </button>
+        <button
           type="button"
           class="as-btn-yellow"
           [disabled]="cargando()"

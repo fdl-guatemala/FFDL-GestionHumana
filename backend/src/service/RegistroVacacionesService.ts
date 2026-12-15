@@ -1935,6 +1935,7 @@ export class RegistroVacacionesService {
         estadoFiniquito: string;
       }> = [];
 
+      
       if (
         empId > 0 &&
         typeof this.periodoRepo?.obtenerPorEmpleadoId === "function"

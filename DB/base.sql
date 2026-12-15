@@ -13,46 +13,56 @@ ON DUPLICATE KEY UPDATE
 -- ============================================================================
 -- 3. INSERT INTO: EMPLEADOS (38 Colaboradores oficiales a Octubre 2026)
 -- ============================================================================
-INSERT INTO empleados (id, codigo_empleado, nombre_completo, puesto, jefe_inmediato, lugar, fecha_ingreso, fecha_ingreso_prueba, estado) VALUES
-(1, '401', 'Gloria Esperanza del Carmen Zarazúa Sesam', 'Gerente General', 'Consejo', 'Oficinas Centrales', '2026-03-02', NULL, 'Activo'),
-(2, '402', 'Joel Isaí Choy Camey', 'Auditor Interno', 'Consejo / Autoriza Lcda Gloria', 'Oficinas Centrales', '2026-04-27', NULL, 'Activo'),
-(3, '403', 'Luis Fernando García Díaz', 'Jefe de Contabilidad', 'Gerson Abel Cruz Ruche', 'Oficinas Centrales', '2025-03-15', NULL, 'Activo'),
-(4, '404', 'Iliana Siomara Salazar Galindo de Albízures', 'Gerente de Gestión Humana', 'Gloria Esperanza del Carmen Zarazúa Sesam', 'Oficinas Centrales', '2025-07-15', NULL, 'Activo'),
-(5, '405', 'Gerson Abel Cruz Ruche', 'Gerente de Administración y Finanzas', 'Gloria Esperanza del Carmen Zarazúa Sesam', 'Oficinas Centrales', '2025-08-06', NULL, 'Activo'),
-(6, '406', 'Claudia Marivel Boror Ticún', 'Oficial de Gestión Humana', 'Iliana Siomara Salazar Galindo de Albízures', 'Oficinas Centrales', '2026-02-09', NULL, 'Activo'),
-(7, '407', 'Rosa Andrea Pellecer', 'Oficial de Egresos y Activos', 'Gerson Abel Cruz Ruche', 'Oficinas Centrales', '2024-03-02', NULL, 'Activo'),
-(8, '408', 'Byron René de León Morales', 'Oficial de Ingresos y Compras', 'Gerson Abel Cruz Ruche', 'Oficinas Centrales', '2026-08-05', NULL, 'Activo'),
-(9, '101', 'José Eligio Xinico Upún', 'Gerente de Negocios', 'Gloria Esperanza del Carmen Zarazúa Sesam', 'Sucursal Chimaltenango', '2021-08-01', '2021-06-23', 'Activo'),
-(10, '409', 'Mario Mixrain Revolorio Rodas', 'Asesor Legal', 'Gloria Esperanza del Carmen Zarazúa Sesam', 'Oficinas Centrales', '2023-01-02', '2018-05-16', 'Activo'),
-(11, '410', 'Eva Maritza Gómez Osorio de Aroche', 'Jefe de Operaciones', 'Gloria Esperanza del Carmen Zarazúa Sesam', 'Oficinas Centrales', '2016-10-01', NULL, 'Activo'),
-(12, '411', 'Mildred Marilú Salazar Leal', 'Oficial de Operaciones', 'Eva Maritza Gómez Osorio de Aroche', 'Oficinas Centrales', '2024-04-01', NULL, 'Activo'),
-(13, '412', 'Samy Josue Ruiz Monzón', 'Oficial de Soporte Técnico', 'Gloria Esperanza del Carmen Zarazúa Sesam', 'Oficinas Centrales', '2024-11-04', NULL, 'Activo'),
-(14, '413', 'María Fernanda Siquibache Hernandez', 'Oficial de Atención al Cliente', 'Iliana Siomara Salazar Galindo de Albízures', 'Oficinas Centrales', '2025-05-12', NULL, 'Activo'),
-(15, '414', 'Carlos Xol Chub', 'Conserje', 'Gerson Abel Cruz Ruche', 'Oficinas Centrales', '2024-01-01', NULL, 'Activo'),
-(16, '102', 'Marco Tulio Perez Garcia', 'Gerente de Sucursal', 'José Eligio Xinico Upún', 'Sucursal Chimaltenango', '2022-05-16', '2022-03-14', 'Activo'),
-(17, '103', 'Yolanda Yohana Gómez Valle', 'Oficial de Atención al Cliente', 'Marco Tulio Perez Garcia', 'Sucursal Chimaltenango', '2021-09-20', '2021-07-19', 'Activo'),
-(18, '104', 'Edith Irlanda Rosales Vásquez de Carranza', 'Conserje', 'Marco Tulio Perez Garcia', 'Sucursal Chimaltenango', '2025-09-16', NULL, 'Activo'),
-(19, '201', 'Melgin Carol Barrios Mendoza', 'Gerente de Sucursal', 'José Eligio Xinico Upún', 'Sucursal Mazatenango', '2015-09-01', '2008-09-01', 'Activo'),
-(20, '202', 'Rocío Raquel Reyes de León', 'Oficial de Atención al Cliente', 'Melgin Carol Barrios Mendoza', 'Sucursal Mazatenango', '2023-12-01', NULL, 'Activo'),
-(21, '203', 'Verónica De La Cruz Ramos de Pérez', 'Conserje', 'Melgin Carol Barrios Mendoza', 'Sucursal Mazatenango', '2022-03-15', '2021-03-18', 'Activo'),
-(22, '204', 'Helio Noelí Agustín González', 'Supervisor', 'José Eligio Xinico Upún', 'Sucursal Mazatenango', '2015-09-01', NULL, 'Activo'),
-(23, '205', 'Yulissa Magaly Hernández Bámac de de León', 'Oficial de Operaciones', 'Melgin Carol Barrios Mendoza', 'Sucursal Mazatenango', '2023-02-01', '2019-11-14', 'Activo'),
-(24, '301', 'Wilfredo Grande Enriquez', 'Gerente de Sucursal', 'José Eligio Xinico Upún', 'Sucursal Quetzaltenango', '2022-08-16', '2022-06-20', 'Activo'),
-(25, '302', 'Ada Yesenia Sánchez López', 'Oficial de Atención al Cliente', 'Wilfredo Grande Enriquez', 'Sucursal Quetzaltenango', '2024-11-05', NULL, 'Activo'),
-(26, '303', 'Daniela Alejandra Sapón Macario', 'Conserje', 'Wilfredo Grande Enriquez', 'Sucursal Quetzaltenango', '2022-08-01', '2022-06-01', 'Activo'),
-(27, '105', 'David Elel Morales', 'Oficial de Crédito', 'Marco Tulio Perez Garcia', 'Sucursal Chimaltenango', '2021-10-11', '2021-08-09', 'Activo'),
-(28, '106', 'Jennifer Lizbeth Patzán Ramirez', 'Oficial de Crédito', 'Marco Tulio Perez Garcia', 'Sucursal Chimaltenango', '2024-04-01', NULL, 'Activo'),
-(29, '107', 'Axel Adonías Tum Olcot', 'Oficial de Crédito', 'Marco Tulio Perez Garcia', 'Sucursal Chimaltenango', '2026-05-04', NULL, 'Activo'),
-(30, '108', 'Ervin Rossi Alemán Rivera', 'Oficial de Crédito', 'Marco Tulio Perez Garcia', 'Sucursal Chimaltenango', '2026-10-19', NULL, 'Activo'),
-(31, '206', 'Gamaliel Arístides Orozco García', 'Oficial de Crédito', 'Melgin Carol Barrios Mendoza', 'Sucursal Mazatenango', '2015-09-01', NULL, 'Activo'),
-(32, '207', 'Carlos Miguel López Yax', 'Oficial de Crédito', 'Melgin Carol Barrios Mendoza', 'Sucursal Mazatenango', '2024-10-01', NULL, 'Activo'),
-(33, '208', 'Romulo Geovanni Batz Xúm', 'Oficial de Crédito', 'Melgin Carol Barrios Mendoza', 'Sucursal Mazatenango', '2024-11-25', NULL, 'Activo'),
-(34, '209', 'Brandon Gabriel Gutierrez Flores', 'Oficial de Crédito', 'Melgin Carol Barrios Mendoza', 'Sucursal Mazatenango', '2026-06-01', NULL, 'Activo'),
-(35, '304', 'Osvin Evelio Galicia Sian', 'Oficial de Crédito', 'Wilfredo Grande Enriquez', 'Sucursal Quetzaltenango', '2024-11-04', NULL, 'Activo'),
-(36, '305', 'Kevin Fernando Perez Mijangos', 'Oficial de Crédito', 'Wilfredo Grande Enriquez', 'Sucursal Quetzaltenango', '2026-05-26', NULL, 'Activo'),
-(37, '306', 'Diego Manuel Castillo Soto', 'Oficial de Crédito', 'Wilfredo Grande Enriquez', 'Sucursal Quetzaltenango', '2026-09-03', NULL, 'Activo'),
-(38, '307', 'Elmer Roberto Chay Manzano', 'Oficial de Crédito', 'Wilfredo Grande Enriquez', 'Sucursal Quetzaltenango', '2026-09-03', NULL, 'Activo');
-
+INSERT INTO empleados (id, codigo_empleado, nombre_completo, puesto, jefe_inmediato, correo, lugar, fecha_ingreso, fecha_ingreso_prueba, estado) VALUES
+(1, '401', 'Gloria Esperanza del Carmen Zarazúa Sesam', 'Gerente General', 'Consejo', 'gerenciageneral@ffdldeguatemala.org', 'Oficinas Centrales', '2026-03-02', NULL, 'Activo'),
+(2, '402', 'Joel Isaí Choy Camey', 'Auditor Interno', 'Consejo / Autoriza Lcda Gloria', 'auditoriainterna@ffdldeguatemala.org', 'Oficinas Centrales', '2026-04-27', NULL, 'Activo'),
+(3, '403', 'Luis Fernando García Díaz', 'Jefe de Contabilidad', 'Gerson Abel Cruz Ruche' , 'jefecontabilidad@ffdldeguatemala.org', 'Oficinas Centrales', '2025-03-15', NULL, 'Activo'),
+(4, '404', 'Iliana Siomara Salazar Galindo', 'Gerente de Gestión Humana', 'Gloria Esperanza del Carmen Zarazúa Sesam', 'gerenciagghh@ffdldeguatemala.org', 'Oficinas Centrales', '2025-07-15', NULL, 'Activo'),
+(5, '405', 'Gerson Abel Cruz Ruche', 'Gerente de Administración y Finanzas', 'Gloria Esperanza del Carmen Zarazúa Sesam', 'gerenciaayf@ffdldeguatemala.org', 'Oficinas Centrales', '2025-08-06', NULL, 'Activo'),
+(6, '406', 'Claudia Marivel Boror Ticún', 'Oficial de Gestión Humana', 'Iliana Siomara Salazar Galindo de Albízures', 'oficialgh@ffdldeguatemala.org', 'Oficinas Centrales', '2026-02-09', NULL, 'Activo'),
+(7, '407', 'Rosa Andrea Pellecer', 'Oficial de Egresos y Activos', 'Gerson Abel Cruz Ruche', 'oficialegresosyactivos@ffdldeguatemala.org', 'Oficinas Centrales', '2024-03-02', NULL, 'Activo'),
+(8, '408', 'Byron René de León Morales', 'Oficial de Ingresos y Compras', 'Gerson Abel Cruz Ruche', 'oficialingresosycompras@ffdldeguatemala.org', 'Oficinas Centrales', '2026-08-05', NULL, 'Activo'),
+(9, '101', 'José Eligio Xinico Upún', 'Gerente de Negocios', 'Gloria Esperanza del Carmen Zarazúa Sesam', 'gerencianegocios@ffdldeguatemala.org', 'Sucursal Chimaltenango', '2021-08-01', '2021-06-23', 'Activo'),
+(10, '409', 'Mario Mixrain Revolorio Rodas', 'Asesor Legal', 'Gloria Esperanza del Carmen Zarazúa Sesam', 'asesorialegal@ffdldeguatemala.org', 'Oficinas Centrales', '2023-01-02', '2018-05-16', 'Activo'),
+(11, '410', 'Eva Maritza Gómez Osorio de Aroche', 'Jefe de Operaciones', 'Gloria Esperanza del Carmen Zarazúa Sesam', 'jefeoperaciones@ffdldeguatemala.org', 'Oficinas Centrales', '2016-10-01', NULL, 'Activo'),
+(12, '411', 'Mildred Marilú Salazar Leal', 'Oficial de Operaciones', 'Eva Maritza Gómez Osorio de Aroche', 'oficialoperacionesOC@ffdldeguatemala.org', 'Oficinas Centrales', '2024-04-01', NULL, 'Activo'),
+(13, '412', 'Samy Josue Ruiz Monzón', 'Oficial de Soporte Técnico', 'Gloria Esperanza del Carmen Zarazúa Sesam y Eva Maritza Gómez Osorio de Aroche', 'soportetecnico@ffdldeguatemala.org', 'Oficinas Centrales', '2024-11-04', NULL, 'Activo'),
+(14, '413', 'María Fernanda Siquibache Hernandez', 'Oficial de Atención al Cliente', 'Gerson Abel Cruz Ruche', 'oficialatencionalclientegt@ffdldeguatemala.org', 'Oficinas Centrales', '2025-05-12', NULL, 'Activo'),
+(15, '414', 'Carlos Xol Chub', 'Conserje', 'Gerson Abel Cruz Ruche', '', 'Oficinas Centrales', '2024-01-01', NULL, 'Activo'),
+(16, '102', 'Marco Tulio Perez Garcia', 'Gerente de Sucursal', 'José Eligio Xinico Upún', 'gerenciaguate@ffdldeguatemala.org', 'Sucursal Chimaltenango', '2022-05-16', '2022-03-14', 'Activo'),
+(17, '103', 'Yolanda Yohana Gómez Valle', 'Oficial de Atención al Cliente', 'Marco Tulio Perez Garcia', 'servicioalclientech@ffdldeguatemala.org', 'Sucursal Chimaltenango', '2021-09-20', '2021-07-19', 'Activo'),
+(18, '104', 'Edith Irlanda Rosales Vásquez de Carranza', 'Conserje', 'Marco Tulio Perez Garcia', 'gerenciaguate@ffdldeguatemala.org', 'Sucursal Chimaltenango', '2025-09-16', NULL, 'Activo'),
+(19, '201', 'Melgin Carol Barrios Mendoza', 'Gerente de Sucursal', 'José Eligio Xinico Upún', 'gerenciamazate@ffdldeguatemala.org', 'Sucursal Mazatenango', '2015-09-01', '2008-09-01', 'Activo'),
+(20, '202', 'Rocío Raquel Reyes de León', 'Oficial de Atención al Cliente', 'Melgin Carol Barrios Mendoza', 'oficialatencionalclientemz@ffdldeguatemala.org', 'Sucursal Mazatenango', '2023-12-01', NULL, 'Activo'),
+(21, '203', 'Verónica De La Cruz Ramos de Pérez', 'Conserje', 'Melgin Carol Barrios Mendoza', 'gerenciamazate@ffdldeguatemala.org', 'Sucursal Mazatenango', '2022-03-15', '2021-03-18', 'Activo'),
+(22, '204', 'Helio Noelí Agustín González', 'Supervisor', 'José Eligio Xinico Upún', 'supervisormazate@ffdldeguatemala.org', 'Sucursal Mazatenango', '2015-09-01', NULL, 'Activo'),
+(23, '205', 'Yulissa Magaly Hernández Bámac de de León', 'Oficial de Operaciones', 'Melgin Carol Barrios Mendoza', 'oficialoperacionesmz@ffdldeguatemala.org', 'Sucursal Mazatenango', '2023-02-01', '2019-11-14', 'Activo'),
+(24, '301', 'Wilfredo Grande Enriquez', 'Gerente de Sucursal', 'José Eligio Xinico Upún', 'gerenciaxela@ffdldeguatemala.org', 'Sucursal Quetzaltenango', '2022-08-16', '2022-06-20', 'Activo'),
+(25, '302', 'Ada Yesenia Sánchez López', 'Oficial de Atención al Cliente', 'Wilfredo Grande Enriquez', 'oficialatencionalclienteQTZ@ffdldeguatemala.org', 'Sucursal Quetzaltenango', '2024-11-05', NULL, 'Activo'),
+(26, '303', 'Daniela Alejandra Sapón Macario', 'Conserje', 'Wilfredo Grande Enriquez', 'gerenciaxela@ffdldeguatemala.org', 'Sucursal Quetzaltenango', '2022-08-01', '2022-06-01', 'Activo'),
+(27, '105', 'David Elel Morales', 'Oficial de Crédito', 'Marco Tulio Perez Garcia', 'cartera114ch@ffdldeguatemala.org', 'Sucursal Chimaltenango', '2021-10-11', '2021-08-09', 'Activo'),
+(28, '106', 'Jennifer Lizbeth Patzán Ramirez', 'Oficial de Crédito', 'Marco Tulio Perez Garcia', 'cartera118ch@ffdldeguatemala.org', 'Sucursal Chimaltenango', '2024-04-01', NULL, 'Activo'),
+(29, '107', 'Axel Adonías Tum Olcot', 'Oficial de Crédito', 'Marco Tulio Perez Garcia', 'cartera115ch@ffdldeguatemala.org', 'Sucursal Chimaltenango', '2026-05-04', NULL, 'Activo'),
+(30, '108', 'Ervin Rossi Alemán Rivera', 'Oficial de Crédito', 'Marco Tulio Perez Garcia', 'cartera117ch@ffdldeguatemala.org', 'Sucursal Chimaltenango', '2026-10-19', NULL, 'Activo'),
+(31, '206', 'Gamaliel Arístides Orozco García', 'Oficial de Crédito', 'Melgin Carol Barrios Mendoza', 'cartera04MZ@ffdldeguatemala.org', 'Sucursal Mazatenango', '2015-09-01', NULL, 'Activo'),
+(32, '207', 'Carlos Miguel López Yax', 'Oficial de Crédito', 'Melgin Carol Barrios Mendoza', 'cartera05MZ@ffdldeguatemala.org', 'Sucursal Mazatenango', '2024-10-01', NULL, 'Activo'),
+(33, '208', 'Romulo Geovanni Batz Xúm', 'Oficial de Crédito', 'Melgin Carol Barrios Mendoza', 'cartera01mz@ffdldeguatemala.org', 'Sucursal Mazatenango', '2024-11-25', NULL, 'Activo'),
+(34, '209', 'Brandon Gabriel Gutierrez Flores', 'Oficial de Crédito', 'Melgin Carol Barrios Mendoza', 'cartera02mz@gmail.com', 'Sucursal Mazatenango', '2026-06-01', NULL, 'Activo'),
+(35, '304', 'Osvin Evelio Galicia Sian', 'Oficial de Crédito', 'Wilfredo Grande Enriquez', 'cartera03qt@ffdldeguatemala.org', 'Sucursal Quetzaltenango', '2024-11-04', NULL, 'Activo'),
+(36, '305', 'Kevin Fernando Perez Mijangos', 'Oficial de Crédito', 'Wilfredo Grande Enriquez', 'cartera04qt@ffdldeguatemala.org', 'Sucursal Quetzaltenango', '2026-05-26', NULL, 'Activo'),
+(37, '306', 'Diego Manuel Castillo Soto', 'Oficial de Crédito', 'Wilfredo Grande Enriquez', 'cartera01qt@ffdldeguatemala.org', 'Sucursal Quetzaltenango', '2026-09-03', NULL, 'Activo'),
+(38, '307', 'Elmer Roberto Chay Manzano', 'Oficial de Crédito', 'Wilfredo Grande Enriquez', 'cartera02qt@ffdldeguatemala.org', 'Sucursal Quetzaltenango', '2026-09-03', NULL, 'Activo')
+ON DUPLICATE KEY UPDATE
+  codigo_empleado = VALUES(codigo_empleado),
+  nombre_completo = VALUES(nombre_completo),
+  puesto = VALUES(puesto),
+  jefe_inmediato = VALUES(jefe_inmediato),
+  correo = VALUES(correo),
+  lugar = VALUES(lugar),
+  fecha_ingreso = VALUES(fecha_ingreso),
+  fecha_ingreso_prueba = VALUES(fecha_ingreso_prueba),
+  estado = VALUES(estado);
+SELECT * FROM empleados;
 -- ============================================================================
 -- 4. INSERT INTO: USUARIOS (Acceso por codigo_empleado y contraseña)
 -- ============================================================================
@@ -94,11 +104,18 @@ INSERT INTO usuarios (empleado_id, codigo_empleado, nombre_empleados, password_h
 (35, '304', "Osvin Evelio Galicia Sian", 'osvin2026', 3, TRUE),
 (36, '305', "Kevin Fernando Perez Mijangos", 'kevin2026', 3, TRUE),
 (37, '306', "Diego Manuel Castillo Soto", 'diego2026', 3, TRUE),
-(38, '307', "Elmer Roberto Chay Manzano", 'elmer2026', 3, TRUE);
+(38, '307', "Elmer Roberto Chay Manzano", 'elmer2026', 3, TRUE)
+ON DUPLICATE KEY UPDATE
+  empleado_id = VALUES(empleado_id),
+  nombre_empleados = VALUES(nombre_empleados),
+  password_hash = VALUES(password_hash),
+  rol_id = VALUES(rol_id),
+  activo = VALUES(activo);
+SELECT * FROM usuarios;
 
 -- usuarios_roles
-insert into usuario_roles (usuario_id, rol_id) values
-(1,1), (1, 2), (1, 3),
+INSERT IGNORE INTO usuario_roles (usuario_id, rol_id) VALUES
+(1, 1), (1, 2), (1, 3),
 (2, 1), (2, 3),
 (3, 3),
 (4, 1), (4, 2), (4, 3),
@@ -136,3 +153,5 @@ insert into usuario_roles (usuario_id, rol_id) values
 (36, 3),
 (37, 3),
 (38, 3);
+
+SELECT * FROM usuario_roles;

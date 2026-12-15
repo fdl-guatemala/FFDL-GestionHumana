@@ -266,6 +266,7 @@ export class AprobarSolicitudesComponent implements OnInit {
   readonly cargando = signal<boolean>(false);
   readonly procesando = signal<boolean>(false);
   readonly exportandoReporte = signal<boolean>(false);
+  readonly exportandoZip = signal<boolean>(false);
   readonly solicitudEnFicha = signal<SolicitudAprobacionItem | null>(null);
   readonly mostrarCuadroRechazo = signal<boolean>(false);
   readonly mensajeExito = signal<string>("");
@@ -529,6 +530,82 @@ export class AprobarSolicitudesComponent implements OnInit {
           this.exportandoReporte.set(false);
           this.mensajeError.set(
             "No se pudo descargar el reporte mensual de vacaciones desde el servidor."
+          );
+        },
+      });
+  }
+
+  descargarReporteGeneralZip(): void {
+    if (!this.esRrhh() || this.exportandoZip()) return;
+
+    this.exportandoZip.set(true);
+    this.mensajeError.set("");
+    this.mensajeExito.set("");
+
+    const rolCandidato = String(
+      this.extraerCandidatosUsuario()
+        .map(
+          (u) =>
+            u["rol"] ??
+            u["rol_tipo"] ??
+            u["tipo_usuario"] ??
+            u["puesto"] ??
+            ""
+        )
+        .find((v) => String(v).trim() !== "") ?? "GESTION_HUMANA"
+    ).trim();
+
+    this.http
+      .get(`${this.apiBaseUrl}/solicitudes/reporte-general/zip`, {
+        headers: {
+          "x-user-nombre": this.nombreUsuario(),
+          "x-user-rol": rolCandidato || "GESTION_HUMANA",
+        },
+        responseType: "blob",
+        observe: "response",
+      })
+      .subscribe({
+        next: (response) => {
+          try {
+            const blob = response.body;
+            if (!blob || blob.size === 0) {
+              throw new Error("El archivo ZIP recibido está vacío.");
+            }
+
+            const disposition = response.headers.get("content-disposition") || "";
+            const matchNombre = disposition.match(/filename="?([^";]+)"?/i);
+            const hoy = new Date();
+            const fechaFallback = `${String(hoy.getDate()).padStart(2, "0")}-${String(
+              hoy.getMonth() + 1
+            ).padStart(2, "0")}-${hoy.getFullYear()}`;
+            const nombreArchivo =
+              matchNombre?.[1]?.trim() ||
+              `Reporte_General_Gestion_Humana_${fechaFallback}.zip`;
+
+            const url = URL.createObjectURL(blob);
+            const enlace = document.createElement("a");
+            enlace.href = url;
+            enlace.download = nombreArchivo;
+            document.body.appendChild(enlace);
+            enlace.click();
+            document.body.removeChild(enlace);
+
+            setTimeout(() => URL.revokeObjectURL(url), 1500);
+            this.mensajeExito.set(
+              `Archivo ZIP "${nombreArchivo}" descargado correctamente.`
+            );
+          } catch {
+            this.mensajeError.set(
+              "Ocurrió un error al descargar el reporte general (.zip)."
+            );
+          } finally {
+            this.exportandoZip.set(false);
+          }
+        },
+        error: () => {
+          this.exportandoZip.set(false);
+          this.mensajeError.set(
+            "No se pudo descargar el reporte general (.zip) desde el servidor."
           );
         },
       });
