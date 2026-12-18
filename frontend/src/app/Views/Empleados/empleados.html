@@ -12,9 +12,13 @@
 
       <div class="emp-actions">
         <a routerLink="/home" class="emp-btn-outline">← Volver al Home</a>
-        <a routerLink="/solicitarvacaciones" class="emp-btn-yellow">
+        <button
+          type="button"
+          class="emp-btn-yellow"
+          (click)="solicitarVacacionesConControl()"
+        >
           + Solicitar Vacaciones
-        </a>
+        </button>
         <button
           type="button"
           class="emp-btn-yellow"
@@ -22,8 +26,8 @@
           [disabled]="!puedeGenerarFiniquito() || generandoFiniquito()"
           (click)="generarFiniquito(exp)"
           [title]="puedeGenerarFiniquito()
-            ? 'Descargar finiquito (15 días de vacaciones cumplidos)'
-            : 'Requiere cumplir 15 días de vacaciones (' + (totalDiasDisponiblesGeneral() | number:'1.0-2') + '/15)'"
+            ? 'Generar finiquito (15 días de vacaciones cumplidos)'
+            : 'Requiere cumplir 15 días de vacaciones (' + (diasDisponiblesPeriodoActual() | number:'1.0-2') + '/15)'"
         >
           {{ generandoFiniquito() ? 'Generando...' : 'Finiquito' }}
         </button>
@@ -36,9 +40,88 @@
       Cargando expediente personal desde la base de datos...
     </div>
 
+    <div class="emp-alert emp-alert-info" *ngIf="mensajeImportacion()">
+      {{ mensajeImportacion() }}
+    </div>
+
     <div class="emp-alert emp-alert-warn" *ngIf="!cargando() && errorMensaje()">
       {{ errorMensaje() }}
     </div>
+
+    <div class="emp-alert emp-alert-warn" *ngIf="advertenciaLimitePeriodo() as aviso">
+      {{ aviso }}
+    </div>
+
+    <!-- Importación masiva desde Excel -->
+    <section class="emp-card">
+      <div class="emp-card-head">
+        <div>
+          <span class="emp-section-tag">Migración de Datos</span>
+          <h2>Importar Excel de Vacaciones</h2>
+        </div>
+
+        <div class="emp-actions">
+          <label class="emp-btn-card-outline" style="cursor: pointer;">
+            Seleccionar Excel (.xlsx)
+            <input
+              type="file"
+              accept=".xlsx,.xls"
+              hidden
+              (change)="onArchivoExcelSeleccionado($event)"
+            />
+          </label>
+
+          <button
+            *ngIf="vistaPreviaExcel().length > 0"
+            type="button"
+            class="emp-btn-card-outline"
+            [disabled]="importandoExcel()"
+            (click)="confirmarImportacionExcel()"
+          >
+            {{ importandoExcel() ? 'Importando...' : 'Confirmar importación (' + vistaPreviaExcel().length + ')' }}
+          </button>
+
+          <button
+            *ngIf="vistaPreviaExcel().length > 0"
+            type="button"
+            class="emp-btn-card-outline"
+            [disabled]="importandoExcel()"
+            (click)="limpiarVistaPreviaExcel()"
+          >
+            Cancelar
+          </button>
+        </div>
+      </div>
+
+      <div class="emp-table-wrap" *ngIf="vistaPreviaExcel().length > 0">
+        <table class="emp-table">
+          <thead>
+            <tr>
+              <th>No.</th>
+              <th>Empleado</th>
+              <th>Correo</th>
+              <th>DPI</th>
+              <th>Ingreso</th>
+              <th>Disponibles</th>
+              <th>Tomados</th>
+              <th>Lugar</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr *ngFor="let fila of vistaPreviaExcel()">
+              <td>{{ fila.codigo || '—' }}</td>
+              <td>{{ fila.nombre_completo }}</td>
+              <td>{{ fila.correo || '—' }}</td>
+              <td>{{ fila.dpi || '—' }}</td>
+              <td>{{ formatearFechaDDMMAAAA(fila.fecha_ingreso) }}</td>
+              <td><strong>{{ fila.dias_disponibles | number:'1.2-2' }}</strong></td>
+              <td>{{ fila.dias_tomados | number:'1.2-2' }}</td>
+              <td>{{ fila.sucursal || '—' }}</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
 
     <!-- Comprobante de Finiquito generado -->
     <section class="emp-card" *ngIf="finiquitoGenerado() as fin">
@@ -47,13 +130,22 @@
           <span class="emp-section-tag">Documento Emitido</span>
           <h2>Finiquito de Vacaciones</h2>
         </div>
-        <button
-          type="button"
-          class="emp-btn-outline"
-          (click)="cerrarFiniquito()"
-        >
-          Cerrar
-        </button>
+        <div class="emp-actions">
+          <button
+            type="button"
+            class="emp-btn-card-outline"
+            (click)="descargarDocumentoFiniquito(exp, fin.dias_vacaciones_disponibles, fin)"
+          >
+            Descargar finiquito
+          </button>
+          <button
+            type="button"
+            class="emp-btn-card-outline"
+            (click)="cerrarFiniquito()"
+          >
+            Cerrar
+          </button>
+        </div>
       </div>
 
       <div class="emp-datos-grid">
@@ -88,7 +180,7 @@
 
         <div class="emp-dato-box">
           <span class="emp-dato-label">Estado del finiquito</span>
-          <strong class="emp-dato-value">{{ fin.estado || 'Archivado' }}</strong>
+          <strong class="emp-dato-value">{{ fin.estado || 'Generado' }}</strong>
         </div>
 
         <div class="emp-dato-box">
@@ -150,7 +242,10 @@
     <section class="emp-summary-grid">
       <div class="emp-summary-card">
         <span class="emp-summary-label">Vacaciones disponibles</span>
-        <strong class="emp-summary-num">{{ totalDiasDisponiblesGeneral() | number:'1.2-2' }}</strong>
+        <strong class="emp-summary-num">{{ diasDisponiblesPeriodoActual() | number:'1.2-2' }}</strong>
+        <small *ngIf="periodoSeleccionado() as ps">
+          Período: {{ obtenerEtiquetaPeriodo(ps, periodoActivoIndex()).inicio }} al {{ obtenerEtiquetaPeriodo(ps, periodoActivoIndex()).fin }}
+        </small>
       </div>
     </section>
 
@@ -161,6 +256,14 @@
           <span class="emp-section-tag">Historial de Periodos</span>
           <h2>Registro de vacaciones</h2>
         </div>
+        <button
+          type="button"
+          class="emp-btn-card-outline"
+          *ngIf="exp.periodos.length > 0"
+          (click)="iniciarSiguientePeriodo()"
+        >
+          + Nuevo período
+        </button>
       </div>
 
       <div class="emp-empty" *ngIf="exp.periodos.length === 0">
@@ -177,7 +280,11 @@
           (click)="seleccionarPeriodo(i)"
         >
           <span>{{ obtenerEtiquetaPeriodo(p, i).texto }}</span>
-          <small>Disp: {{ (p.dias_disponibles || 0) | number:'1.2-2' }}</small>
+          <small>
+            Disp: {{ (p.dias_disponibles || 0) | number:'1.2-2' }}
+            <strong *ngIf="esPeriodoVigente(p)"> · Vigente / Actual</strong>
+            <strong *ngIf="!esPeriodoVigente(p) && esPeriodoFuturo(p)"> · Siguiente</strong>
+          </small>
         </button>
       </div>
 
@@ -196,14 +303,30 @@
               <span>Días disponibles</span>
               <strong>{{ (per.dias_disponibles || 0) | number:'1.2-2' }}</strong>
             </div>
+
+            <div class="emp-metric">
+              <span>Control del período</span>
+              <strong>{{ diasGozadosEnPeriodo(per) | number:'1.2-2' }} / {{ 15 | number:'1.2-2' }} gozados</strong>
+            </div>
+
             <div class="emp-metric">
               <span>Finiquito de vacaciones</span>
-              <span
-                class="emp-finiquito-pill"
-                [class.is-archivado]="obtenerEstadoFiniquito(per).toLowerCase() === 'archivado'"
-              >
-                {{ obtenerEstadoFiniquito(per) }}
-              </span>
+              <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
+                <span
+                  class="emp-finiquito-pill"
+                  [class.is-archivado]="tieneFiniquitoGenerado(per)"
+                >
+                  {{ obtenerEstadoFiniquito(per) }}
+                </span>
+                <button
+                  *ngIf="tieneFiniquitoGenerado(per)"
+                  type="button"
+                  class="emp-btn-card-outline"
+                  (click)="descargarDocumentoFiniquito(exp, per.dias_disponibles, per.finiquito_documento)"
+                >
+                  Descargar finiquito
+                </button>
+              </div>
             </div>
           </div>
         </div>

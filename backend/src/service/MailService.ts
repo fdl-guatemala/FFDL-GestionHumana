@@ -21,7 +21,7 @@ export class MailService {
     });
   }
 
-  async enviarCorreo(para: string, asunto: string, html: string) {
+  async enviarCorreo(para: string, asunto: string, html: string, text?: string) {
     const destino = String(para || "").trim();
     if (!destino) return false;
 
@@ -32,10 +32,49 @@ export class MailService {
       from,
       to: destino,
       subject: asunto,
+      ...(text ? { text } : {}),
       html,
     });
 
     return true;
+  }
+
+  async enviarSolicitudAusenciaRevision(params: {
+    correo: string;
+    nombreColaborador: string;
+    urlProceso?: string;
+  }) {
+    const nombre = String(params.nombreColaborador || "").trim();
+    const enlace = String(
+      params.urlProceso ||
+        process.env.PROCESO_AUSENCIA_URL ||
+        "http://localhost:4200/login"
+    ).trim();
+
+    const textoPlano = [
+      `Estimado(a) ${nombre}:`,
+      "su solicitud ha sido enviada para Revisión.",
+      "Ver proceso de ausencia:",
+      enlace,
+      "Saludos Cordiales.",
+    ].join("\n");
+
+    const html = `
+      <div style="font-family: Arial, sans-serif; line-height: 1.5; color: #1e293b;">
+        <p style="margin: 0 0 12px;">Estimado(a) ${nombre}:</p>
+        <p style="margin: 0 0 12px;">su solicitud ha sido enviada para Revisión.</p>
+        <p style="margin: 0 0 4px;">Ver proceso de ausencia:</p>
+        <p style="margin: 0 0 14px;"><a href="${enlace}">${enlace}</a></p>
+        <p style="margin: 0;">Saludos Cordiales.</p>
+      </div>
+    `;
+
+    return this.enviarCorreo(
+      params.correo,
+      "Solicitud de Ausencia",
+      html,
+      textoPlano
+    );
   }
 
   async enviarCodigoRecuperacion(correo: string, codigoEmpleado: string, codigo: string) {

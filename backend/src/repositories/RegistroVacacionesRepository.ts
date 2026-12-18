@@ -20,6 +20,7 @@ export interface RegistroVacaciones extends RowDataPacket {
   evidencia_nombre?: string | null;
   evidencia_url?: string | null;
   evidencia_base64?: string | null;
+  detalle_ausencias?: unknown[] | null;
   evidencias?: EvidenciaAusencia[];
   codigo_empleado?: string;
   nombre_completo?: string;
@@ -97,6 +98,7 @@ interface EvidenciaAdjuntaGuardada {
 }
 
 const EVIDENCIAS_DIR = path.resolve(process.cwd(), "uploads", "evidencias");
+const DETALLES_DIR = path.resolve(process.cwd(), "uploads", "detalles");
 
 function asegurarDirectorioEvidencias(): void {
   if (!fs.existsSync(EVIDENCIAS_DIR)) {
@@ -106,6 +108,26 @@ function asegurarDirectorioEvidencias(): void {
 
 function rutaArchivoEvidencia(id: number): string {
   return path.join(EVIDENCIAS_DIR, `solicitud_${Number(id)}.json`);
+}
+
+function rutaArchivoDetalle(id: number): string {
+  return path.join(DETALLES_DIR, `solicitud_${Number(id)}.json`);
+}
+
+function leerDetalleDesdeDisco(id: number): unknown[] | null {
+  const numId = Number(id);
+  if (!Number.isInteger(numId) || numId <= 0) return null;
+
+  const archivo = rutaArchivoDetalle(numId);
+  if (!fs.existsSync(archivo)) return null;
+
+  try {
+    const raw = fs.readFileSync(archivo, "utf8");
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) && parsed.length > 0 ? parsed : null;
+  } catch {
+    return null;
+  }
 }
 
 function guardarEvidenciaEnDisco(
@@ -173,12 +195,19 @@ export class RegistroVacacionesRepository {
       String(row.motivo ?? "").trim() ||
       "Vacaciones";
 
+    const detalleDisco = leerDetalleDesdeDisco(row.id);
+    const detalleResuelto =
+      Array.isArray(row.detalle_ausencias) && row.detalle_ausencias.length > 0
+        ? row.detalle_ausencias
+        : detalleDisco ?? null;
+
     const adjunto = leerEvidenciaDesdeDisco(row.id);
     if (!adjunto) {
       return {
         ...row,
         tipo_ausencia: row.tipo_ausencia ?? motivoResuelto,
         motivo: motivoResuelto,
+        detalle_ausencias: detalleResuelto,
         evidencia_nombre: row.evidencia_nombre ?? null,
         evidencia_url: row.evidencia_url ?? null,
         evidencia_base64: row.evidencia_base64 ?? null,
@@ -189,6 +218,7 @@ export class RegistroVacacionesRepository {
       ...row,
       tipo_ausencia: row.tipo_ausencia ?? motivoResuelto,
       motivo: motivoResuelto,
+      detalle_ausencias: detalleResuelto,
       evidencia_nombre: row.evidencia_nombre ?? adjunto.evidencia_nombre,
       evidencia_url: row.evidencia_url ?? adjunto.evidencia_url,
       evidencia_base64: row.evidencia_base64 ?? adjunto.evidencia_base64,
@@ -307,7 +337,7 @@ export class RegistroVacacionesRepository {
         pv.fecha_fin_periodo
       FROM registro_vacaciones rv
       INNER JOIN empleados e ON e.id = rv.empleado_id
-      INNER JOIN periodos_vacaciones pv ON pv.id = rv.periodo_id
+      LEFT JOIN periodos_vacaciones pv ON pv.id = rv.periodo_id
       ORDER BY rv.id DESC
     `;
     const [rows] = await pool.query<RegistroVacaciones[]>(sql);
@@ -341,7 +371,7 @@ export class RegistroVacacionesRepository {
         pv.fecha_fin_periodo
       FROM registro_vacaciones rv
       INNER JOIN empleados e ON e.id = rv.empleado_id
-      INNER JOIN periodos_vacaciones pv ON pv.id = rv.periodo_id
+      LEFT JOIN periodos_vacaciones pv ON pv.id = rv.periodo_id
       WHERE rv.id = ?
       LIMIT 1
     `;
@@ -384,7 +414,7 @@ export class RegistroVacacionesRepository {
         pv.fecha_fin_periodo
       FROM registro_vacaciones rv
       INNER JOIN empleados e ON e.id = rv.empleado_id
-      INNER JOIN periodos_vacaciones pv ON pv.id = rv.periodo_id
+      LEFT JOIN periodos_vacaciones pv ON pv.id = rv.periodo_id
       WHERE rv.empleado_id = ?
       ORDER BY rv.id DESC
     `;

@@ -1,3 +1,6 @@
+import crypto from "node:crypto";
+import fs from "node:fs";
+import path from "node:path";
 import { EmpleadoRepository } from "../repositories/EmpleadoRepository.ts";
 import { NotificacionRepository } from "../repositories/NotificacionRepository.ts";
 import { PeriodoVacacionesRepository } from "../repositories/PeriodoVacacionesRepository.ts";
@@ -5,11 +8,19 @@ import {
   RegistroVacacionesRepository,
   type ActualizarRegistroVacacionesInput,
   type CrearRegistroVacacionesInput,
-  type EvidenciaAusencia,
 } from "../repositories/RegistroVacacionesRepository.ts";
 import { FirmaRepository } from "../repositories/FirmaRepository.ts";
 import { generarHashFirma } from "../utils/firmaDigital.ts";
 import { NotificacionEtapaService } from "./NotificacionEtapaService.ts";
+
+export interface ContextoUsuarioService {
+  empleadoId?: number;
+  usuarioId?: number;
+  rol?: string;
+  esGestionHumana?: boolean;
+  esAdmin?: boolean;
+  esJefe?: boolean;
+}
 
 export interface AprobarSolicitudPayload {
   aprobado_por?: string;
@@ -22,6 +33,7 @@ export interface AprobarSolicitudPayload {
   accion?: string;
   motivo_rechazo?: string;
   rechazado_por?: string;
+  contextoUsuario?: ContextoUsuarioService;
 }
 
 export interface EvidenciaSolicitudPayload {
@@ -31,6 +43,8 @@ export interface EvidenciaSolicitudPayload {
   observaciones?: string | null;
   sin_evidencia?: boolean;
   enviado_por?: string;
+  archivos?: Express.Multer.File[];
+  contextoUsuario?: ContextoUsuarioService;
 }
 
 export interface SubirEvidenciasMulterServiceInput {
@@ -55,6 +69,15 @@ export type EtapaFlujoVacaciones =
   | "APROBADA"
   | "RECHAZADA";
 
+interface FilaAusenciaNormalizada {
+  fecha: string;
+  horario: string;
+  dias: number;
+  cantidadTexto: string;
+  tipoPermiso: string;
+  motivo: string;
+}
+
 export class RegistroVacacionesService {
   private readonly registroRepo: RegistroVacacionesRepository;
   private readonly periodoRepo: PeriodoVacacionesRepository;
@@ -62,6 +85,12 @@ export class RegistroVacacionesService {
   private readonly notificacionRepo: NotificacionRepository;
   private readonly firmaRepo: FirmaRepository;
   private readonly etapaService: NotificacionEtapaService;
+
+  private readonly detallesDir = path.resolve(
+    process.cwd(),
+    "uploads",
+    "detalles"
+  );
 
   constructor(
     registroRepo = new RegistroVacacionesRepository(),
@@ -77,6 +106,122 @@ export class RegistroVacacionesService {
     this.notificacionRepo = notificacionRepo;
     this.firmaRepo = firmaRepo;
     this.etapaService = etapaService;
+  }
+
+  private resolverHashDocumento(
+    solicitudId: number,
+    rol: "JEFE_INMEDIATO" | "GESTION_HUMANA",
+    aprobadoPor: string,
+    observaciones: string
+  ): string {
+    const fallbackBase = `${solicitudId}|VACACIONES|${rol}|${aprobadoPor}|${observaciones}|${Date.now()}`;
+    const fallbackSha256 = crypto
+      .createHash("sha256")
+      .update(fallbackBase)
+      .digest("hex");
+
+    try {
+      const generado = generarHashFirma({
+        solicitudId,
+        rol,
+        rolFirmante: rol,
+        aprobadoPor,
+        observaciones,
+      } as any);
+
+      const limpio = String(generado ?? "").trim();
+      if (/^[a-fA-F0-9]{64}$/.test(limpio)) {
+        return limpio.toLowerCase();
+      }
+      if (limpio.length > 0) {
+        return crypto.createHash("sha256").update(limpio).digest("hex");
+      }
+    } catch {
+      // Usa respaldo SHA-256 si generarHashFirma lanza error
+    }
+
+    return fallbackSha256;
+  }
+
+  private rutaArchivoDetalle(id: number): string {
+    return path.join(this.detallesDir, `solicitud_${Number(id)}.json`);
+  }
+
+  private extraerListaDetalleDesdeRaw(raw: Record<string, any>): unknown[] | null {
+    const candidatos = [
+      raw.detalle_ausencias,
+      raw.detalleAusencias,
+      raw.ausencias,
+      raw.dias_detalle,
+      raw.detalle,
+      raw.filas,
+      raw.fechas,
+    ];
+
+    for (const c of candidatos) {
+      if (Array.isArray(c) && c.length > 0) {
+        return c;
+      }
+      if (typeof c === "string" && c.trim().startsWith("[")) {
+        try {
+          const parsed = JSON.parse(c);
+          if (Array.isArray(parsed) && parsed.length > 0) {
+            return parsed;
+          }
+        } catch {
+          // Ignorar JSON malformado
+        }
+      }
+    }
+
+    return null;
+  }
+
+  private guardarDetalleEnDisco(solicitudId: number, raw: Record<string, any>): void {
+    const numId = Number(solicitudId);
+    if (!Number.isInteger(numId) || numId <= 0) return;
+
+    const lista = this.extraerListaDetalleDesdeRaw(raw);
+    if (!lista || lista.length === 0) return;
+
+    if (!fs.existsSync(this.detallesDir)) {
+      fs.mkdirSync(this.detallesDir, { recursive: true });
+    }
+    fs.writeFileSync(
+      this.rutaArchivoDetalle(numId),
+      JSON.stringify(lista),
+      "utf8"
+    );
+  }
+
+  private adjuntarDetalleDesdeDisco<T extends Record<string, any>>(reg: T): T {
+    const numId = Number(reg?.id ?? 0);
+    if (!Number.isInteger(numId) || numId <= 0) return reg;
+
+    if (
+      Array.isArray((reg as any).detalle_ausencias) &&
+      (reg as any).detalle_ausencias.length > 0
+    ) {
+      return reg;
+    }
+
+    const archivo = this.rutaArchivoDetalle(numId);
+    if (!fs.existsSync(archivo)) return reg;
+
+    try {
+      const raw = fs.readFileSync(archivo, "utf8");
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed) && parsed.length > 0) {
+        return {
+          ...reg,
+          detalle_ausencias: parsed,
+        };
+      }
+    } catch {
+      // Ignorar error de lectura
+    }
+
+    return reg;
   }
 
   private normalizarTextoComparacion(texto: unknown): string {
@@ -124,18 +269,169 @@ export class RegistroVacacionesService {
     return 0;
   }
 
+  private formatearFechaCorta(valor: unknown): string {
+    if (!valor) return "";
+    if (valor instanceof Date && !Number.isNaN(valor.getTime())) {
+      const d = String(valor.getUTCDate()).padStart(2, "0");
+      const m = String(valor.getUTCMonth() + 1).padStart(2, "0");
+      const y = valor.getUTCFullYear();
+      return `${d}/${m}/${y}`;
+    }
+    const texto = String(valor).trim();
+    if (!texto) return "";
+    const latam = texto.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})$/);
+    if (latam) {
+      return `${latam[1].padStart(2, "0")}/${latam[2].padStart(2, "0")}/${latam[3]}`;
+    }
+    const iso = texto.match(/^(\d{4})-(\d{2})-(\d{2})/);
+    if (iso) return `${iso[3]}/${iso[2]}/${iso[1]}`;
+    return texto;
+  }
+
+  private normalizarFilasAusencia(
+    raw: Record<string, any>
+  ): FilaAusenciaNormalizada[] {
+    const lista = this.extraerListaDetalleDesdeRaw(raw);
+    if (!lista || lista.length === 0) return [];
+
+    const tipoDefault = String(
+      raw.tipo_ausencia ?? raw.tipoAusencia ?? "Vacaciones"
+    ).trim();
+    const motivoDefault = String(raw.motivo ?? "—").trim();
+
+    return lista
+      .map((item: any, idx: number): FilaAusenciaNormalizada | null => {
+        if (typeof item === "string") {
+          const fecha = this.formatearFechaCorta(item);
+          if (!fecha) return null;
+          return {
+            fecha,
+            horario: "Jornada completa (07:00 - 16:00)",
+            dias: 1,
+            cantidadTexto: "1 día",
+            tipoPermiso: tipoDefault || "Vacaciones",
+            motivo: motivoDefault || "—",
+          };
+        }
+        if (!item || typeof item !== "object") return null;
+
+        const fecha = this.formatearFechaCorta(
+          item.fecha_ausencia ??
+            item.fechaAusencia ??
+            item.fecha_disfrute ??
+            item.fecha ??
+            ""
+        );
+        if (!fecha) return null;
+
+        const horario = String(
+          item.horario_ausencia ??
+            item.horarioAusencia ??
+            item.horario ??
+            item.jornada ??
+            "Jornada completa (07:00 - 16:00)"
+        ).trim();
+
+        const unidad = String(item.unidad_tiempo ?? item.unidadTiempo ?? "días")
+          .trim()
+          .toLowerCase();
+        const esHoras = unidad.startsWith("hora");
+
+        const cantRaw =
+          item.cantidad_solicitada ??
+          item.cantidadSolicitada ??
+          item.dias_tomados ??
+          item.diasTomados ??
+          item.dias ??
+          item.horas ??
+          item.numero_dias_horas ??
+          null;
+
+        const numCant = this.extraerNumeroPositivo(cantRaw);
+        const descTexto = String(
+          item.dias_horas_solicitadas ?? item.diasHorasSolicitadas ?? ""
+        ).trim();
+
+        const esMediaJornada =
+          numCant === 0.5 ||
+          (esHoras && numCant === 4) ||
+          /media\s*jornada|medio\s*d[ií]a|0\.5|0,5|4\s*horas|08:00\s*[-–a]\s*12:00|13:00\s*[-–a]\s*17:00/i.test(
+            `${horario} ${descTexto}`
+          );
+
+        const dias = esMediaJornada
+          ? 0.5
+          : numCant > 0
+            ? esHoras
+              ? Number((numCant / 8).toFixed(2))
+              : numCant
+            : 1;
+
+        const cantidadTexto =
+          descTexto ||
+          (esMediaJornada
+            ? "0.5 días (4 horas)"
+            : numCant > 0
+              ? `${numCant} ${esHoras ? (numCant === 1 ? "hora" : "horas") : numCant === 1 ? "día" : "días"}`
+              : `${dias} ${dias === 1 ? "día" : "días"}`);
+
+        return {
+          fecha: fecha || `Fecha #${idx + 1}`,
+          horario: horario || "—",
+          dias,
+          cantidadTexto,
+          tipoPermiso:
+            String(
+              item.tipo_permiso ??
+                item.tipoPermiso ??
+                item.tipo_ausencia ??
+                tipoDefault
+            ).trim() || "Vacaciones",
+          motivo: String(item.motivo ?? motivoDefault).trim() || "—",
+        };
+      })
+      .filter((x): x is FilaAusenciaNormalizada => x !== null);
+  }
+
+  private incrustarDetalleEnObservaciones(
+    obsActual: unknown,
+    filas: FilaAusenciaNormalizada[]
+  ): string {
+    const baseLimpia = String(obsActual ?? "")
+      .replace(/\[FECHAS_DETALLE:[\s\S]*?\]/g, "")
+      .trim();
+
+    if (filas.length === 0) return baseLimpia;
+
+    const marcador = `[FECHAS_DETALLE:${JSON.stringify(filas)}]`;
+    return baseLimpia ? `${baseLimpia} ${marcador}` : marcador;
+  }
+
   private resolverTipoPermiso(raw: Record<string, any>): string {
-    const candidato =
+    const candidato = String(
       raw.tipo_permiso ??
-      raw.tipoPermiso ??
-      raw.tipo_ausencia ??
-      raw.tipoAusencia ??
-      raw.tipo_solicitud ??
-      raw.tipoSolicitud ??
-      raw.categoria ??
-      "Vacaciones";
-    const texto = String(candidato ?? "").trim();
-    return texto || "Vacaciones";
+        raw.tipoPermiso ??
+        raw.tipo_ausencia ??
+        raw.tipoAusencia ??
+        raw.tipo_solicitud ??
+        raw.tipoSolicitud ??
+        raw.categoria ??
+        raw.seleccion_x ??
+        ""
+    ).trim();
+
+    if (!candidato) return "Vacaciones";
+
+    const normalizado = this.normalizarTextoComparacion(candidato);
+    if (
+      normalizado.includes("vacacion") ||
+      normalizado === "asuntos personales" ||
+      normalizado === "asunto personal"
+    ) {
+      return "Vacaciones";
+    }
+
+    return candidato;
   }
 
   private resolverMotivoSolicitud(raw: Record<string, any>): string | null {
@@ -153,11 +449,36 @@ export class RegistroVacacionesService {
       raw.observacion ??
       raw.detalle ??
       "";
-    const texto = String(candidato ?? "").trim();
-    return texto ? texto : null;
+    const texto = String(candidato ?? "")
+      .replace(/\[FECHAS_DETALLE:[\s\S]*?\]/g, "")
+      .trim();
+    if (texto) return texto;
+
+    const campoTipo = String(
+      raw.tipo_permiso ??
+        raw.tipoPermiso ??
+        raw.tipo_ausencia ??
+        raw.tipoAusencia ??
+        ""
+    ).trim();
+    const campoTipoNorm = this.normalizarTextoComparacion(campoTipo);
+    if (
+      campoTipoNorm === "asuntos personales" ||
+      campoTipoNorm === "asunto personal"
+    ) {
+      return campoTipo;
+    }
+
+    return null;
   }
 
   private normalizarDiasTomados(raw: Record<string, any>): number {
+    const filas = this.normalizarFilasAusencia(raw);
+    if (filas.length > 0) {
+      const suma = filas.reduce((acc, f) => acc + f.dias, 0);
+      if (suma > 0) return Number(suma.toFixed(2));
+    }
+
     const candidatos = [
       raw.dias_tomados,
       raw.diasTomados,
@@ -176,49 +497,19 @@ export class RegistroVacacionesService {
       if (n > 0) return n;
     }
 
-    const listas = [
-      raw.detalle_ausencias,
-      raw.detalleAusencias,
-      raw.ausencias,
-      raw.dias_detalle,
-      raw.detalle,
-      raw.filas,
-    ];
-
-    for (const lista of listas) {
-      if (Array.isArray(lista) && lista.length > 0) {
-        const suma = lista.reduce((acc: number, item: any) => {
-          if (typeof item === "number") {
-            return Number.isFinite(item) && item > 0 ? acc + item : acc;
-          }
-          if (typeof item === "string") {
-            const n = this.extraerNumeroPositivo(item);
-            return acc + (n > 0 ? n : 1);
-          }
-          if (item && typeof item === "object") {
-            const val =
-              item.dias_tomados ??
-              item.diasTomados ??
-              item.dias ??
-              item.cantidad ??
-              item.total_dias ??
-              item.horas ??
-              item.dias_horas_solicitadas ??
-              item.numero_dias_horas ??
-              1;
-            const n = this.extraerNumeroPositivo(val);
-            return acc + (n > 0 ? n : 1);
-          }
-          return acc + 1;
-        }, 0);
-        if (suma > 0) return suma;
-      }
-    }
-
     return 0;
   }
 
   private normalizarFechaDisfrute(raw: Record<string, any>): string {
+    const filas = this.normalizarFilasAusencia(raw);
+    if (filas.length > 0) {
+      return filas
+        .map((f) =>
+          f.dias === 0.5 ? `${f.fecha} (${f.horario}, 0.5 día)` : f.fecha
+        )
+        .join(", ");
+    }
+
     const directa =
       raw.fecha_disfrute ??
       raw.fechaDisfrute ??
@@ -228,24 +519,6 @@ export class RegistroVacacionesService {
       raw.fechaInicio ??
       "";
     if (String(directa).trim()) return String(directa).trim();
-
-    const listas = [raw.detalle_ausencias, raw.detalleAusencias, raw.ausencias];
-    for (const lista of listas) {
-      if (
-        Array.isArray(lista) &&
-        lista.length > 0 &&
-        lista[0] &&
-        typeof lista[0] === "object"
-      ) {
-        const fechaFila =
-          lista[0].fecha_disfrute ??
-          lista[0].fecha_ausencia ??
-          lista[0].fechaAusencia ??
-          lista[0].fecha ??
-          "";
-        if (String(fechaFila).trim()) return String(fechaFila).trim();
-      }
-    }
 
     return String(raw.fecha_solicitud ?? "").trim();
   }
@@ -285,21 +558,15 @@ export class RegistroVacacionesService {
     periodoIdActual?: unknown
   ): Promise<number | undefined> {
     const empId = Number(empleadoId);
-    if (!Number.isInteger(empId) || empId <= 0) {
-      return undefined;
-    }
+    if (!Number.isInteger(empId) || empId <= 0) return undefined;
 
     const periodos = await this.periodoRepo.obtenerPorEmpleadoId(empId);
-    if (!Array.isArray(periodos) || periodos.length === 0) {
-      return undefined;
-    }
+    if (!Array.isArray(periodos) || periodos.length === 0) return undefined;
 
     const idActualNum = this.extraerEnteroPositivo(periodoIdActual ?? 0);
     if (idActualNum > 0) {
       const coincide = periodos.find((p) => Number(p.id) === idActualNum);
-      if (coincide) {
-        return Number(coincide.id);
-      }
+      if (coincide) return Number(coincide.id);
     }
 
     const conSaldo = periodos.find((p) => Number(p.dias_disponibles ?? 0) > 0);
@@ -317,18 +584,12 @@ export class RegistroVacacionesService {
     fechaReferencia?: string
   ): Promise<number | undefined> {
     const existente = await this.resolverPeriodoId(empleadoId, periodoIdActual);
-    if (existente) {
-      return existente;
-    }
+    if (existente) return existente;
 
-    if (!Number.isInteger(empleadoId) || empleadoId <= 0) {
-      return undefined;
-    }
+    if (!Number.isInteger(empleadoId) || empleadoId <= 0) return undefined;
 
     const empleado = await this.empleadoRepo.obtenerPorId(empleadoId);
-    if (!empleado) {
-      return undefined;
-    }
+    if (!empleado) return undefined;
 
     const baseFecha = /^\d{4}-\d{2}-\d{2}/.test(String(fechaReferencia ?? ""))
       ? String(fechaReferencia).slice(0, 10)
@@ -383,9 +644,7 @@ export class RegistroVacacionesService {
         ""
     ).trim();
 
-    if (!candidato) {
-      return null;
-    }
+    if (!candidato) return null;
 
     const candidatoNorm = this.normalizarTextoComparacion(candidato);
     const solicitanteNorm = this.normalizarTextoComparacion(nombreSolicitante);
@@ -411,10 +670,30 @@ export class RegistroVacacionesService {
         etapa_actual: "RECHAZADA",
         estado_visible_colaborador: "Solicitud rechazada",
         pasos: [
-          { paso: 1, clave: "ENVIADA", titulo: "Solicitud enviada", estado: "COMPLETADO" },
-          { paso: 2, clave: "JEFE_INMEDIATO", titulo: "Vo. Bo. Jefe Inmediato", estado: "RECHAZADO" },
-          { paso: 3, clave: "EVIDENCIA_COLABORADOR", titulo: "Evidencia del colaborador", estado: "PENDIENTE" },
-          { paso: 4, clave: "GESTION_HUMANA", titulo: "Aprobación Gestión Humana", estado: "PENDIENTE" },
+          {
+            paso: 1,
+            clave: "ENVIADA",
+            titulo: "Solicitud enviada",
+            estado: "COMPLETADO",
+          },
+          {
+            paso: 2,
+            clave: "JEFE_INMEDIATO",
+            titulo: "Vo. Bo. Jefe Inmediato",
+            estado: "RECHAZADO",
+          },
+          {
+            paso: 3,
+            clave: "EVIDENCIA_COLABORADOR",
+            titulo: "Evidencia del colaborador",
+            estado: "PENDIENTE",
+          },
+          {
+            paso: 4,
+            clave: "GESTION_HUMANA",
+            titulo: "Aprobación Gestión Humana",
+            estado: "PENDIENTE",
+          },
         ],
       };
     }
@@ -424,10 +703,30 @@ export class RegistroVacacionesService {
         etapa_actual: "APROBADA",
         estado_visible_colaborador: "Aprobada por Jefatura y Gestión Humana",
         pasos: [
-          { paso: 1, clave: "ENVIADA", titulo: "Solicitud enviada", estado: "COMPLETADO" },
-          { paso: 2, clave: "JEFE_INMEDIATO", titulo: "Vo. Bo. Jefe Inmediato", estado: "COMPLETADO" },
-          { paso: 3, clave: "EVIDENCIA_COLABORADOR", titulo: "Evidencia del colaborador", estado: "COMPLETADO" },
-          { paso: 4, clave: "GESTION_HUMANA", titulo: "Aprobación Gestión Humana", estado: "COMPLETADO" },
+          {
+            paso: 1,
+            clave: "ENVIADA",
+            titulo: "Solicitud enviada",
+            estado: "COMPLETADO",
+          },
+          {
+            paso: 2,
+            clave: "JEFE_INMEDIATO",
+            titulo: "Vo. Bo. Jefe Inmediato",
+            estado: "COMPLETADO",
+          },
+          {
+            paso: 3,
+            clave: "EVIDENCIA_COLABORADOR",
+            titulo: "Evidencia del colaborador",
+            estado: "COMPLETADO",
+          },
+          {
+            paso: 4,
+            clave: "GESTION_HUMANA",
+            titulo: "Aprobación Gestión Humana",
+            estado: "COMPLETADO",
+          },
         ],
       };
     }
@@ -437,10 +736,30 @@ export class RegistroVacacionesService {
         etapa_actual: "PENDIENTE_GH",
         estado_visible_colaborador: "En proceso · Pendiente de Gestión Humana",
         pasos: [
-          { paso: 1, clave: "ENVIADA", titulo: "Solicitud enviada", estado: "COMPLETADO" },
-          { paso: 2, clave: "JEFE_INMEDIATO", titulo: "Vo. Bo. Jefe Inmediato", estado: "COMPLETADO" },
-          { paso: 3, clave: "EVIDENCIA_COLABORADOR", titulo: "Evidencia del colaborador", estado: "COMPLETADO" },
-          { paso: 4, clave: "GESTION_HUMANA", titulo: "Aprobación Gestión Humana", estado: "EN_PROCESO" },
+          {
+            paso: 1,
+            clave: "ENVIADA",
+            titulo: "Solicitud enviada",
+            estado: "COMPLETADO",
+          },
+          {
+            paso: 2,
+            clave: "JEFE_INMEDIATO",
+            titulo: "Vo. Bo. Jefe Inmediato",
+            estado: "COMPLETADO",
+          },
+          {
+            paso: 3,
+            clave: "EVIDENCIA_COLABORADOR",
+            titulo: "Evidencia del colaborador",
+            estado: "COMPLETADO",
+          },
+          {
+            paso: 4,
+            clave: "GESTION_HUMANA",
+            titulo: "Aprobación Gestión Humana",
+            estado: "EN_PROCESO",
+          },
         ],
       };
     }
@@ -448,12 +767,33 @@ export class RegistroVacacionesService {
     if (etapaActual === "PENDIENTE_EVIDENCIA") {
       return {
         etapa_actual: "PENDIENTE_EVIDENCIA",
-        estado_visible_colaborador: "En proceso · Pendiente de evidencia del colaborador",
+        estado_visible_colaborador:
+          "En proceso · Pendiente de evidencia del colaborador",
         pasos: [
-          { paso: 1, clave: "ENVIADA", titulo: "Solicitud enviada", estado: "COMPLETADO" },
-          { paso: 2, clave: "JEFE_INMEDIATO", titulo: "Vo. Bo. Jefe Inmediato", estado: "COMPLETADO" },
-          { paso: 3, clave: "EVIDENCIA_COLABORADOR", titulo: "Evidencia del colaborador", estado: "EN_PROCESO" },
-          { paso: 4, clave: "GESTION_HUMANA", titulo: "Aprobación Gestión Humana", estado: "PENDIENTE" },
+          {
+            paso: 1,
+            clave: "ENVIADA",
+            titulo: "Solicitud enviada",
+            estado: "COMPLETADO",
+          },
+          {
+            paso: 2,
+            clave: "JEFE_INMEDIATO",
+            titulo: "Vo. Bo. Jefe Inmediato",
+            estado: "COMPLETADO",
+          },
+          {
+            paso: 3,
+            clave: "EVIDENCIA_COLABORADOR",
+            titulo: "Evidencia del colaborador",
+            estado: "EN_PROCESO",
+          },
+          {
+            paso: 4,
+            clave: "GESTION_HUMANA",
+            titulo: "Aprobación Gestión Humana",
+            estado: "PENDIENTE",
+          },
         ],
       };
     }
@@ -462,10 +802,30 @@ export class RegistroVacacionesService {
       etapa_actual: "PENDIENTE_JEFE",
       estado_visible_colaborador: "En proceso · Enviada a Jefe Inmediato",
       pasos: [
-        { paso: 1, clave: "ENVIADA", titulo: "Solicitud enviada", estado: "COMPLETADO" },
-        { paso: 2, clave: "JEFE_INMEDIATO", titulo: "Vo. Bo. Jefe Inmediato", estado: "EN_PROCESO" },
-        { paso: 3, clave: "EVIDENCIA_COLABORADOR", titulo: "Evidencia del colaborador", estado: "PENDIENTE" },
-        { paso: 4, clave: "GESTION_HUMANA", titulo: "Aprobación Gestión Humana", estado: "PENDIENTE" },
+        {
+          paso: 1,
+          clave: "ENVIADA",
+          titulo: "Solicitud enviada",
+          estado: "COMPLETADO",
+        },
+        {
+          paso: 2,
+          clave: "JEFE_INMEDIATO",
+          titulo: "Vo. Bo. Jefe Inmediato",
+          estado: "EN_PROCESO",
+        },
+        {
+          paso: 3,
+          clave: "EVIDENCIA_COLABORADOR",
+          titulo: "Evidencia del colaborador",
+          estado: "PENDIENTE",
+        },
+        {
+          paso: 4,
+          clave: "GESTION_HUMANA",
+          titulo: "Aprobación Gestión Humana",
+          estado: "PENDIENTE",
+        },
       ],
     };
   }
@@ -522,6 +882,7 @@ export class RegistroVacacionesService {
   }
 
   private formatearRegistroConEtapa(reg: any, etapa: EtapaFlujoVacaciones) {
+    const enriquecido = this.adjuntarDetalleDesdeDisco(reg);
     const estadoDerivado =
       etapa === "APROBADA"
         ? "Aprobada"
@@ -539,7 +900,7 @@ export class RegistroVacacionesService {
     const ghAprobado = etapa === "APROBADA";
 
     return {
-      ...reg,
+      ...enriquecido,
       estado: estadoDerivado,
       estado_jefe:
         etapa === "RECHAZADA"
@@ -568,14 +929,22 @@ export class RegistroVacacionesService {
     const isoMatch = texto.match(/^(\d{4})-(\d{2})-(\d{2})/);
     if (isoMatch) {
       return new Date(
-        Date.UTC(Number(isoMatch[1]), Number(isoMatch[2]) - 1, Number(isoMatch[3]))
+        Date.UTC(
+          Number(isoMatch[1]),
+          Number(isoMatch[2]) - 1,
+          Number(isoMatch[3])
+        )
       );
     }
 
     const latamMatch = texto.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})$/);
     if (latamMatch) {
       return new Date(
-        Date.UTC(Number(latamMatch[3]), Number(latamMatch[2]) - 1, Number(latamMatch[1]))
+        Date.UTC(
+          Number(latamMatch[3]),
+          Number(latamMatch[2]) - 1,
+          Number(latamMatch[1])
+        )
       );
     }
 
@@ -590,47 +959,13 @@ export class RegistroVacacionesService {
     );
   }
 
-  private formatearFechaLatamUtc(fecha: Date): string {
-    const dia = fecha.getUTCDate();
-    const mes = fecha.getUTCMonth() + 1;
-    const anio = fecha.getUTCFullYear();
-    return `${dia}/${mes}/${anio}`;
-  }
-
-  private calcularFechaCorteUtc(mesParam?: string): Date {
-    const ahora = new Date();
-    const hoyUtc = new Date(
-      Date.UTC(ahora.getUTCFullYear(), ahora.getUTCMonth(), ahora.getUTCDate())
-    );
-
-    if (!mesParam || !mesParam.trim()) {
-      return hoyUtc;
-    }
-
-    const limpio = mesParam.trim();
-    const ymMatch = limpio.match(/^(\d{4})-(\d{2})(?:-(\d{2}))?$/);
-    if (ymMatch) {
-      const anio = Number(ymMatch[1]);
-      const mesIndex = Number(ymMatch[2]) - 1;
-      if (ymMatch[3]) {
-        return new Date(Date.UTC(anio, mesIndex, Number(ymMatch[3])));
-      }
-      const ultimoDia = new Date(Date.UTC(anio, mesIndex + 1, 0));
-      return ultimoDia > hoyUtc ? hoyUtc : ultimoDia;
-    }
-
-    return hoyUtc;
-  }
-
   private redondear2(num: number): number {
     return Math.round((num + Number.EPSILON) * 100) / 100;
   }
 
   private esSolicitudAprobada(reg: Record<string, any>): boolean {
     const estadoNorm = this.normalizarTextoComparacion(reg?.estado ?? "");
-    if (estadoNorm === "aprobada" || estadoNorm === "aprobado") {
-      return true;
-    }
+    if (estadoNorm === "aprobada" || estadoNorm === "aprobado") return true;
     const estadoGhNorm = this.normalizarTextoComparacion(reg?.estado_gh ?? "");
     return estadoGhNorm === "aprobada" || estadoGhNorm === "aprobado";
   }
@@ -644,16 +979,12 @@ export class RegistroVacacionesService {
     const regEmpId = this.extraerEnteroPositivo(
       reg?.empleado_id ?? reg?.empleadoId ?? 0
     );
-    if (empId > 0 && regEmpId === empId) {
-      return true;
-    }
+    if (empId > 0 && regEmpId === empId) return true;
 
     const regCodigoNorm = this.normalizarTextoComparacion(
       reg?.codigo_empleado ?? reg?.codigoEmpleado ?? ""
     );
-    if (codigoNorm && regCodigoNorm && regCodigoNorm === codigoNorm) {
-      return true;
-    }
+    if (codigoNorm && regCodigoNorm && regCodigoNorm === codigoNorm) return true;
 
     const regNombreNorm = this.normalizarTextoComparacion(
       reg?.nombre_completo ??
@@ -690,9 +1021,7 @@ export class RegistroVacacionesService {
         const fechaReg = this.parsearFechaUtc(
           regAny.fecha_disfrute ?? regAny.fecha_solicitud ?? regAny.creado_en
         );
-        if (fechaCorteInicio && fechaReg && fechaReg < fechaCorteInicio) {
-          continue;
-        }
+        if (fechaCorteInicio && fechaReg && fechaReg < fechaCorteInicio) continue;
 
         if (this.perteneceAEmpleado(regAny, empId, nombreNorm, codigoNorm)) {
           acumulado += this.normalizarDiasTomados(regAny);
@@ -773,7 +1102,7 @@ export class RegistroVacacionesService {
     }
   }
 
-  async listarRegistros() {
+  async listarRegistros(_contexto?: ContextoUsuarioService) {
     const registros = await this.registroRepo.obtenerTodos();
     return Promise.all(
       registros.map(async (reg: any) => {
@@ -787,7 +1116,7 @@ export class RegistroVacacionesService {
     );
   }
 
-  async obtenerRegistro(id: number) {
+  async obtenerRegistro(id: number, _contexto?: ContextoUsuarioService) {
     const registro = await this.registroRepo.obtenerPorId(id);
     if (!registro) {
       throw new Error("Registro de vacaciones no encontrado");
@@ -813,1590 +1142,295 @@ export class RegistroVacacionesService {
   async crearRegistro(input: CrearRegistroVacacionesInput) {
     const raw = (input ?? {}) as Record<string, any>;
     const empleadoId = await this.resolverEmpleadoId(raw);
+    if (!empleadoId) {
+      throw new Error("Empleado no encontrado para crear la solicitud");
+    }
+
+    const empleado = await this.empleadoRepo.obtenerPorId(empleadoId);
     const fechaDisfrute = this.normalizarFechaDisfrute(raw);
     const diasTomados = this.normalizarDiasTomados(raw);
-    const tipoPermiso = this.resolverTipoPermiso(raw);
-    const motivoSolicitud = this.resolverMotivoSolicitud(raw);
+    const tipoAusencia = this.resolverTipoPermiso(raw);
+    const motivo = this.resolverMotivoSolicitud(raw);
+    const filas = this.normalizarFilasAusencia(raw);
     const periodoId = await this.asegurarPeriodoId(
       empleadoId,
       raw.periodo_id ?? raw.periodoId,
       fechaDisfrute
     );
 
-    const faltantes: string[] = [];
-    if (!Number.isInteger(empleadoId) || empleadoId <= 0) {
-      faltantes.push("empleado_id");
-    }
-    if (!periodoId) {
-      faltantes.push("periodo_id");
-    }
-    if (!fechaDisfrute.trim()) {
-      faltantes.push("fecha_disfrute");
-    }
-    if (!Number.isFinite(diasTomados) || diasTomados <= 0) {
-      faltantes.push("dias_tomados (debe ser mayor que 0)");
-    }
+    const observacionesFinales = this.incrustarDetalleEnObservaciones(
+      raw.observaciones ?? raw.observacion ?? motivo ?? "",
+      filas
+    );
 
-    if (faltantes.length > 0) {
-      throw new Error(
-        `Faltan campos obligatorios o son inválidos: ${faltantes.join(", ")}`
-      );
-    }
-
-    const periodo = await this.periodoRepo.obtenerPorId(periodoId!);
-    if (!periodo) {
-      throw new Error("Periodo de vacaciones no encontrado");
-    }
-
-    if (Number(periodo.empleado_id) !== empleadoId) {
-      throw new Error(
-        "El periodo seleccionado no pertenece al empleado indicado"
-      );
-    }
-
-    const disponiblesActuales = Number(periodo.dias_disponibles);
-
-    if (disponiblesActuales < diasTomados) {
-      throw new Error(
-        `Días insuficientes en el periodo (disponibles: ${disponiblesActuales}, solicitados: ${diasTomados})`
-      );
-    }
-
-    const empleado = await this.empleadoRepo.obtenerPorId(empleadoId);
-
-    const payloadNormalizado: CrearRegistroVacacionesInput = {
-      ...(input as any),
+    const payloadCrear: Record<string, any> = {
       empleado_id: empleadoId,
       periodo_id: periodoId,
-      fecha_disfrute: fechaDisfrute.trim(),
+      tipo_ausencia: tipoAusencia,
+      fecha_disfrute: fechaDisfrute,
       dias_tomados: diasTomados,
+      requiere_constancia:
+        raw.requiere_constancia !== undefined
+          ? Boolean(raw.requiere_constancia)
+          : true,
+      estado_constancia: raw.estado_constancia ?? "Pendiente",
+      fecha_limite_evidencia: raw.fecha_limite_evidencia ?? null,
+      fecha_subida_evidencia: raw.fecha_subida_evidencia ?? null,
+      observaciones: observacionesFinales,
       estado: "Pendiente",
-      estado_constancia: "Pendiente",
     };
 
-    const nuevoId = await this.registroRepo.crear(payloadNormalizado);
+    const creado = await this.registroRepo.crear(payloadCrear as any);
+    const nuevoId =
+      typeof creado === "number"
+        ? creado
+        : Number((creado as any)?.id ?? (creado as any)?.insertId ?? 0);
 
-    await this.periodoRepo.ajustarDiasDisponibles(periodoId!, -diasTomados);
+    if (nuevoId > 0) {
+      this.guardarDetalleEnDisco(nuevoId, raw);
+      await this.sincronizarEstadoTrasActualizacionSolicitud(nuevoId);
 
-    const nombreEmpleado = this.resolverNombreEmpleado(
-      empleado,
-      empleadoId,
-      raw.nombre_colaborador ?? raw.nombre_solicitante ?? raw.nombre_completo
-    );
+      const nombreSolicitante = this.resolverNombreEmpleado(
+        empleado,
+        empleadoId,
+        raw.nombre_completo ?? raw.nombre_colaborador
+      );
+      const jefeDestinatario = this.resolverDestinatarioJefe(
+        raw,
+        empleado,
+        nombreSolicitante,
+        empleadoId
+      );
 
-    const jefeInmediato = this.resolverDestinatarioJefe(
-      raw,
-      empleado,
-      nombreEmpleado,
-      empleadoId
-    );
+      if (
+        jefeDestinatario &&
+        typeof (this.etapaService as any).notificarSolicitudCreada ===
+          "function"
+      ) {
+        try {
+          await (this.etapaService as any).notificarSolicitudCreada({
+            solicitudId: nuevoId,
+            solicitante: nombreSolicitante,
+            jefeInmediato: jefeDestinatario,
+            tipoAusencia,
+            fechaDisfrute,
+            diasTomados,
+          });
+        } catch {
+          // No interrumpe el registro si falla notificación
+        }
+      }
 
-    const resumenMotivo = motivoSolicitud ? ` Motivo: ${motivoSolicitud}.` : "";
-
-    try {
-      await this.notificacionRepo.crear({
-        solicitudId: nuevoId,
-        tipoSolicitud: "VACACIONES",
-        destinatarioTipo: "JEFE_INMEDIATO",
-        destinatarioReferencia: jefeInmediato,
-        titulo: `Nueva solicitud (${tipoPermiso}) por aprobar`,
-        mensaje: `${nombreEmpleado} solicitó ${diasTomados} día(s) de ${tipoPermiso} para el ${fechaDisfrute.trim()}.${resumenMotivo}`,
-      });
-    } catch (notifErr) {
-      console.error("[Servicio Notificacion crearRegistro]:", notifErr);
+      const registroGuardado = await this.registroRepo.obtenerPorId(nuevoId);
+      if (registroGuardado) {
+        const etapa = await this.determinarEtapaDesdeFirmas(
+          nuevoId,
+          registroGuardado
+        );
+        return this.formatearRegistroConEtapa(registroGuardado, etapa);
+      }
     }
 
-    try {
-      const etapaAny = this.etapaService as any;
-      await etapaAny.notificarSolicitudCreada({
-        solicitudId: nuevoId,
-        codigoSolicitante: String(
-          empleado?.codigo_empleado ?? raw.codigo_empleado ?? empleadoId
-        ),
-        nombreSolicitante: nombreEmpleado,
-        correoSolicitante: (empleado as any)?.correo ?? null,
-        sucursal: (empleado as any)?.lugar ?? raw.sucursal ?? null,
-        cargo: (empleado as any)?.puesto ?? raw.cargo ?? null,
-        tipoAusencia: tipoPermiso,
-        tipoPermiso,
-        motivo: motivoSolicitud,
-        fechaDisfrute: fechaDisfrute.trim(),
-        diasTomados,
-        jefeNombre: jefeInmediato,
-        observaciones: motivoSolicitud,
-        requiereEvidencia: Boolean(raw.requiere_constancia),
-        fechaLimiteEvidencia: raw.fecha_limite_evidencia
-          ? String(raw.fecha_limite_evidencia)
-          : null,
-      });
-    } catch (etapaErr) {
-      console.error("[Servicio Etapa crearRegistro]:", etapaErr);
-    }
-
-    await this.sincronizarEstadoTrasActualizacionSolicitud(nuevoId);
-
-    const creado = await this.registroRepo.obtenerPorId(nuevoId);
-    return {
-      ...(creado ?? {}),
-      id: nuevoId,
-      estado: "Pendiente",
-      estado_jefe: "Pendiente",
-      estado_evidencia: "Pendiente",
-      evidencia_enviada: false,
-      estado_gh: "Pendiente",
-      linea_proceso: this.construirLineaProceso("PENDIENTE_JEFE"),
-    };
+    return creado;
   }
 
   async actualizarRegistro(
     id: number,
-    input: ActualizarRegistroVacacionesInput
+    input: ActualizarRegistroVacacionesInput & Record<string, any>
   ) {
-    const registro = await this.registroRepo.obtenerPorId(id);
-    if (!registro) {
+    const actual = await this.registroRepo.obtenerPorId(id);
+    if (!actual) {
       throw new Error("Registro de vacaciones no encontrado");
     }
 
     const raw = (input ?? {}) as Record<string, any>;
-    const diasNuevos = this.normalizarDiasTomados(raw);
-    const fechaNueva = this.normalizarFechaDisfrute(raw);
-    const periodoId =
-      (await this.resolverPeriodoId(
-        Number(raw.empleado_id ?? registro.empleado_id),
-        raw.periodo_id ?? raw.periodoId ?? registro.periodo_id
-      )) ?? Number(registro.periodo_id);
+    const filas = this.normalizarFilasAusencia(raw);
+    if (filas.length > 0) {
+      this.guardarDetalleEnDisco(id, raw);
+    }
 
-    const payloadActualizado: ActualizarRegistroVacacionesInput = {
-      ...(input as any),
-      ...(periodoId > 0 ? { periodo_id: periodoId } : {}),
-      ...(fechaNueva ? { fecha_disfrute: fechaNueva } : {}),
-      ...(diasNuevos > 0 ? { dias_tomados: diasNuevos } : {}),
+    const payloadUpdate: Record<string, any> = {
+      ...raw,
     };
+    delete payloadUpdate.contextoUsuario;
 
-    await this.registroRepo.actualizar(id, payloadActualizado);
-    await this.sincronizarEstadoTrasActualizacionSolicitud(id);
-    return this.obtenerRegistro(id);
-  }
-
-  async eliminarRegistro(id: number) {
-    const registro = await this.registroRepo.obtenerPorId(id);
-    if (!registro) {
-      throw new Error("Registro de vacaciones no encontrado");
-    }
-
-    const eliminado = await this.registroRepo.eliminar(id);
-    await this.sincronizarEstadoTrasActualizacionSolicitud();
-    return {
-      eliminado,
-      id,
-    };
-  }
-
-  async aprobarPorJefe(id: number, payload: AprobarSolicitudPayload = {}) {
-    const registro = await this.registroRepo.obtenerPorId(id);
-    if (!registro) {
-      throw new Error("Registro de vacaciones no encontrado");
-    }
-
-    const etapaActual = await this.determinarEtapaDesdeFirmas(id, registro);
-    if (etapaActual === "RECHAZADA") {
-      throw new Error("No se puede aprobar una solicitud rechazada");
-    }
-    if (etapaActual === "PENDIENTE_EVIDENCIA") {
-      throw new Error(
-        "La solicitud ya fue aprobada por el Jefe Inmediato y está en espera de la evidencia del colaborador"
+    if (filas.length > 0) {
+      payloadUpdate.observaciones = this.incrustarDetalleEnObservaciones(
+        raw.observaciones ?? (actual as any).observaciones ?? "",
+        filas
       );
-    }
-    if (etapaActual === "PENDIENTE_GH") {
-      throw new Error(
-        "La solicitud ya fue aprobada por el Jefe Inmediato y está pendiente de Gestión Humana"
-      );
-    }
-    if (etapaActual === "APROBADA") {
-      throw new Error("La solicitud ya fue aprobada por Gestión Humana");
+      payloadUpdate.dias_tomados = this.normalizarDiasTomados(raw);
+      payloadUpdate.fecha_disfrute = this.normalizarFechaDisfrute(raw);
     }
 
-    try {
-      await this.notificacionRepo.marcarLeidasPorSolicitudYTipo(
-        id,
-        "JEFE_INMEDIATO"
-      );
-    } catch (notifErr) {
-      console.error("[Servicio Notificacion marcarLeidas jefe]:", notifErr);
-    }
-
-    const firmanteRef = payload.aprobado_por?.trim() || "JEFE_INMEDIATO";
-
-    const hashDocumento = generarHashFirma({
-      solicitudId: id,
-      tipoSolicitud: "VACACIONES",
-      rolFirmante: "JEFE_INMEDIATO",
-      firmanteReferencia: firmanteRef,
-      fechaHoraIso: new Date().toISOString(),
-      resumenDatos: `empleado=${registro.empleado_id};periodo=${registro.periodo_id};dias=${registro.dias_tomados};obs=${payload.observaciones ?? ""}`,
-    });
-
-    await this.firmaRepo.crear({
-      solicitudId: id,
-      tipoSolicitud: "VACACIONES",
-      rolFirmante: "JEFE_INMEDIATO",
-      firmanteReferencia: firmanteRef,
-      firmaTexto: payload.firma_texto ?? null,
-      firmaBase64: payload.firma_base64 ?? null,
-      hashDocumento,
-    });
-
-    try {
-      await this.notificacionRepo.crear({
-        solicitudId: id,
-        tipoSolicitud: "VACACIONES",
-        destinatarioTipo: "EMPLEADO",
-        destinatarioReferencia: String(registro.empleado_id),
-        titulo: "Solicitud aprobada por jefe inmediato · Pendiente de evidencia",
-        mensaje: `Tu solicitud #${id} fue aprobada por tu jefe inmediato. Envía tu evidencia (si aplica) para pasar a Gestión Humana.`,
-      });
-    } catch (notifErr) {
-      console.error("[Servicio Notificacion aprobarPorJefe]:", notifErr);
-    }
-
-    try {
-      const empleado = await this.empleadoRepo.obtenerPorId(
-        Number(registro.empleado_id)
-      );
-      const nombreEmpleado = this.resolverNombreEmpleado(
-        empleado,
-        Number(registro.empleado_id),
-        registro.nombre_completo
-      );
-      const regAny = registro as Record<string, any>;
-      const tipoPermiso = this.resolverTipoPermiso(regAny);
-      const motivoSolicitud =
-        this.resolverMotivoSolicitud(regAny) ??
-        (payload.observaciones ? String(payload.observaciones).trim() : null);
-
-      const etapaAny = this.etapaService as any;
-      await etapaAny.notificarResolucionJefe(
-        {
-          solicitudId: id,
-          codigoSolicitante: String(
-            empleado?.codigo_empleado ?? registro.empleado_id
-          ),
-          nombreSolicitante: nombreEmpleado,
-          correoSolicitante: (empleado as any)?.correo ?? null,
-          sucursal: (empleado as any)?.lugar ?? regAny.sucursal ?? null,
-          cargo: (empleado as any)?.puesto ?? regAny.cargo ?? null,
-          tipoAusencia: tipoPermiso,
-          tipoPermiso,
-          motivo: motivoSolicitud,
-          fechaDisfrute: String(registro.fecha_disfrute ?? ""),
-          diasTomados: registro.dias_tomados,
-          jefeNombre:
-            regAny.jefe_inmediato ??
-            (empleado as any)?.jefe_inmediato ??
-            firmanteRef,
-          observaciones:
-            payload.observaciones ?? registro.observaciones ?? null,
-          requiereEvidencia: Boolean(
-            regAny.requiere_constancia ?? !/vacacion/i.test(tipoPermiso)
-          ),
-          fechaLimiteEvidencia: regAny.fecha_limite_evidencia
-            ? String(regAny.fecha_limite_evidencia)
-            : null,
-        },
-        true,
-        payload.observaciones
-      );
-    } catch (etapaErr) {
-      console.error("[Servicio Etapa aprobarPorJefe]:", etapaErr);
+    if (typeof (this.registroRepo as any).actualizar === "function") {
+      await (this.registroRepo as any).actualizar(id, payloadUpdate);
     }
 
     await this.sincronizarEstadoTrasActualizacionSolicitud(id);
-
-    return {
-      aprobado_por: "JEFE_INMEDIATO",
-      hash_documento: hashDocumento,
-      registro: {
-        ...registro,
-        estado: "En revisión",
-        estado_jefe: "Aprobado",
-        estado_evidencia: "Pendiente",
-        evidencia_enviada: false,
-        estado_gh: "Pendiente",
-        linea_proceso: this.construirLineaProceso("PENDIENTE_EVIDENCIA"),
-      },
-    };
+    const actualizado = await this.registroRepo.obtenerPorId(id);
+    const etapa = await this.determinarEtapaDesdeFirmas(id, actualizado);
+    return this.formatearRegistroConEtapa(actualizado, etapa);
   }
 
-  async registrarEvidencia(id: number, payload: EvidenciaSolicitudPayload = {}) {
-    const registro = await this.registroRepo.obtenerPorId(id);
-    if (!registro) {
+  async registrarEvidencia(id: number, payload: EvidenciaSolicitudPayload) {
+    const actual = await this.registroRepo.obtenerPorId(id);
+    if (!actual) {
       throw new Error("Registro de vacaciones no encontrado");
     }
 
-    const etapaActual = await this.determinarEtapaDesdeFirmas(id, registro);
-    if (etapaActual === "RECHAZADA") {
-      throw new Error("No se puede enviar evidencia en una solicitud rechazada");
-    }
-    if (etapaActual === "PENDIENTE_JEFE") {
+    const archivos = Array.isArray(payload?.archivos) ? payload.archivos : [];
+    const tieneArchivos = archivos.length > 0;
+    const tieneUrlOBase64 = Boolean(
+      String(payload?.evidencia_url ?? "").trim() ||
+        String(payload?.evidencia_base64 ?? "").trim()
+    );
+
+    if (!payload?.sin_evidencia && !tieneArchivos && !tieneUrlOBase64) {
       throw new Error(
-        "Primero debe aprobar el Jefe Inmediato antes de enviar la evidencia"
+        "Debe adjuntar al menos un archivo de evidencia o indicar sin_evidencia"
       );
     }
-    if (etapaActual === "APROBADA") {
-      throw new Error("La solicitud ya fue aprobada por Gestión Humana");
-    }
 
-    const obsActuales = String(registro.observaciones ?? "").trim();
-    const detalleEvidencia = [
-      payload.evidencia_nombre
-        ? `Evidencia: ${String(payload.evidencia_nombre).trim()}`
-        : payload.sin_evidencia
-          ? "Evidencia: Sin evidencia adjunta"
-          : payload.evidencia_url
-            ? `Evidencia: ${String(payload.evidencia_url).trim()}`
-            : "Evidencia: Confirmada por colaborador",
-      payload.observaciones ? String(payload.observaciones).trim() : "",
-    ]
-      .filter(Boolean)
-      .join(" | ");
-
-    const nuevasObservaciones = [obsActuales, detalleEvidencia]
-      .filter(Boolean)
-      .join(" — ");
-
-    await this.registroRepo.actualizar(id, {
-      estado_constancia: "Cargada",
-      ...(nuevasObservaciones ? { observaciones: nuevasObservaciones } : {}),
-    });
-
-    const repoAny = this.registroRepo as any;
-    if (typeof repoAny.guardarEvidenciaAdjunta === "function") {
-      await repoAny.guardarEvidenciaAdjunta(id, {
-        evidencia_nombre: payload.evidencia_nombre ?? null,
-        evidencia_url: payload.evidencia_url ?? null,
-        evidencia_base64: payload.evidencia_base64 ?? null,
-      });
-    }
-
-    const remitenteRef = payload.enviado_por?.trim() || "COLABORADOR";
-    const hashEvidencia = generarHashFirma({
-      solicitudId: id,
-      tipoSolicitud: "VACACIONES",
-      rolFirmante: "EMPLEADO",
-      firmanteReferencia: remitenteRef,
-      fechaHoraIso: new Date().toISOString(),
-      resumenDatos: `empleado=${registro.empleado_id};evidencia=${payload.evidencia_nombre ?? payload.evidencia_url ?? "confirmada"}`,
-    });
-
-    await this.firmaRepo.crear({
-      solicitudId: id,
-      tipoSolicitud: "VACACIONES",
-      rolFirmante: "EMPLEADO",
-      firmanteReferencia: remitenteRef,
-      firmaTexto: detalleEvidencia || null,
-      firmaBase64: payload.evidencia_base64 ?? null,
-      hashDocumento: hashEvidencia,
-    });
-
-    const empleado = await this.empleadoRepo.obtenerPorId(
-      Number(registro.empleado_id)
-    );
-    const nombreEmpleado = this.resolverNombreEmpleado(
-      empleado,
-      Number(registro.empleado_id),
-      registro.nombre_completo
-    );
-
-    try {
-      await this.notificacionRepo.crear({
-        solicitudId: id,
-        tipoSolicitud: "VACACIONES",
-        destinatarioTipo: "GESTION_HUMANA",
-        destinatarioReferencia: null,
-        titulo: "Evidencia enviada · Lista para Gestión Humana",
-        mensaje: `${nombreEmpleado} completó el paso de evidencia en la solicitud #${id}; pendiente de aprobación final de Gestión Humana.`,
-      });
-    } catch (notifErr) {
-      console.error("[Servicio Notificacion registrarEvidencia]:", notifErr);
-    }
-
-    try {
-      const regAny = registro as Record<string, any>;
-      const tipoPermiso = this.resolverTipoPermiso(regAny);
-      const motivoSolicitud = this.resolverMotivoSolicitud(regAny);
-      const etapaAny = this.etapaService as any;
-
-      await etapaAny.notificarResolucionJefe(
-        {
-          solicitudId: id,
-          codigoSolicitante: String(
-            empleado?.codigo_empleado ?? registro.empleado_id
-          ),
-          nombreSolicitante: nombreEmpleado,
-          correoSolicitante: (empleado as any)?.correo ?? null,
-          sucursal: (empleado as any)?.lugar ?? regAny.sucursal ?? null,
-          cargo: (empleado as any)?.puesto ?? regAny.cargo ?? null,
-          tipoAusencia: tipoPermiso,
-          tipoPermiso,
-          motivo: motivoSolicitud,
-          fechaDisfrute: String(registro.fecha_disfrute ?? ""),
-          diasTomados: registro.dias_tomados,
-          jefeNombre:
-            regAny.jefe_inmediato ?? (empleado as any)?.jefe_inmediato ?? null,
-          observaciones: `Evidencia enviada. Lista para revisión de Gestión Humana.`,
-          requiereEvidencia: false,
-        },
-        true,
-        detalleEvidencia
-      );
-    } catch (etapaErr) {
-      console.error("[Servicio Etapa registrarEvidencia]:", etapaErr);
-    }
-
-    await this.sincronizarEstadoTrasActualizacionSolicitud(id);
-    const registroActualizado = await this.registroRepo.obtenerPorId(id);
-
-    return {
-      evidencia_enviada: true,
-      estado_constancia: "Cargada",
-      hash_documento: hashEvidencia,
-      registro: {
-        ...(registroActualizado ?? registro),
-        observaciones: nuevasObservaciones || registro.observaciones,
-        estado: "En revisión",
-        estado_jefe: "Aprobado",
-        estado_evidencia: "Enviada",
-        evidencia_enviada: true,
-        estado_gh: "Pendiente",
-        linea_proceso: this.construirLineaProceso("PENDIENTE_GH"),
-      },
-    };
-  }
-
-  async subirEvidenciasAusencia(input: SubirEvidenciasMulterServiceInput) {
-    const idNum = Number(input.registroVacacionId);
-    const registro = await this.registroRepo.obtenerPorId(idNum);
-    if (!registro) {
-      throw new Error("Registro de vacaciones no encontrado");
-    }
-
-    const etapaActual = await this.determinarEtapaDesdeFirmas(idNum, registro);
-    if (etapaActual === "RECHAZADA") {
-      throw new Error("No se puede enviar evidencia en una solicitud rechazada");
-    }
-    if (etapaActual === "PENDIENTE_JEFE") {
-      throw new Error(
-        "Primero debe aprobar el Jefe Inmediato antes de enviar la evidencia"
-      );
-    }
-    if (etapaActual === "APROBADA") {
-      throw new Error("La solicitud ya fue aprobada por Gestión Humana");
-    }
-
-    const observacionLimpia = input.observacion?.trim()
-      ? input.observacion.trim()
-      : null;
-
-    const evidencias = await this.registroRepo.guardarEvidenciasAusencia({
-      registroVacacionId: idNum,
-      empleadoId: Number(registro.empleado_id),
-      subidoPorUsuarioId: input.subidoPorUsuarioId ?? null,
-      observacion: observacionLimpia,
-      archivos: input.archivos,
-    });
-
-    const nombresArchivos = input.archivos.map((f) => f.originalname).join(", ");
-    const detalleEvidencia = [
-      `Evidencia: ${nombresArchivos}`,
-      observacionLimpia ?? "",
-    ]
-      .filter(Boolean)
-      .join(" | ");
-
-    const obsActuales = String(registro.observaciones ?? "").trim();
-    const nuevasObservaciones = [obsActuales, detalleEvidencia]
-      .filter(Boolean)
-      .join(" — ");
-
-    await this.registroRepo.actualizar(idNum, {
-      estado_constancia: "Cargada",
-      ...(nuevasObservaciones ? { observaciones: nuevasObservaciones } : {}),
-    });
-
-    const remitenteRef = input.enviadoPor?.trim() || "COLABORADOR";
-    const hashEvidencia = generarHashFirma({
-      solicitudId: idNum,
-      tipoSolicitud: "VACACIONES",
-      rolFirmante: "EMPLEADO",
-      firmanteReferencia: remitenteRef,
-      fechaHoraIso: new Date().toISOString(),
-      resumenDatos: `empleado=${registro.empleado_id};evidencias=${nombresArchivos}`,
-    });
-
-    await this.firmaRepo.crear({
-      solicitudId: idNum,
-      tipoSolicitud: "VACACIONES",
-      rolFirmante: "EMPLEADO",
-      firmanteReferencia: remitenteRef,
-      firmaTexto: detalleEvidencia || null,
-      firmaBase64: null,
-      hashDocumento: hashEvidencia,
-    });
-
-    const empleado = await this.empleadoRepo.obtenerPorId(
-      Number(registro.empleado_id)
-    );
-    const nombreEmpleado = this.resolverNombreEmpleado(
-      empleado,
-      Number(registro.empleado_id),
-      registro.nombre_completo
-    );
-
-    try {
-      await this.notificacionRepo.crear({
-        solicitudId: idNum,
-        tipoSolicitud: "VACACIONES",
-        destinatarioTipo: "GESTION_HUMANA",
-        destinatarioReferencia: null,
-        titulo: "Evidencia enviada · Lista para Gestión Humana",
-        mensaje: `${nombreEmpleado} subió ${input.archivos.length} constancia(s) en la solicitud #${idNum}; pendiente de aprobación final de Gestión Humana.`,
-      });
-    } catch (notifErr) {
-      console.error("[Servicio Notificacion subirEvidenciasAusencia]:", notifErr);
-    }
-
-    try {
-      const regAny = registro as Record<string, any>;
-      const tipoPermiso = this.resolverTipoPermiso(regAny);
-      const motivoSolicitud = this.resolverMotivoSolicitud(regAny);
-      const etapaAny = this.etapaService as any;
-
-      await etapaAny.notificarResolucionJefe(
-        {
-          solicitudId: idNum,
-          codigoSolicitante: String(
-            empleado?.codigo_empleado ?? registro.empleado_id
-          ),
-          nombreSolicitante: nombreEmpleado,
-          correoSolicitante: (empleado as any)?.correo ?? null,
-          sucursal: (empleado as any)?.lugar ?? regAny.sucursal ?? null,
-          cargo: (empleado as any)?.puesto ?? regAny.cargo ?? null,
-          tipoAusencia: tipoPermiso,
-          tipoPermiso,
-          motivo: motivoSolicitud,
-          fechaDisfrute: String(registro.fecha_disfrute ?? ""),
-          diasTomados: registro.dias_tomados,
-          jefeNombre:
-            regAny.jefe_inmediato ?? (empleado as any)?.jefe_inmediato ?? null,
-          observaciones: `Evidencia enviada (${nombresArchivos}). Lista para revisión de Gestión Humana.`,
-          requiereEvidencia: false,
-        },
-        true,
-        `Evidencia adjunta por colaborador: ${nombresArchivos}`
-      );
-    } catch (etapaErr) {
-      console.error("[Servicio Etapa subirEvidenciasAusencia]:", etapaErr);
-    }
-
-    await this.sincronizarEstadoTrasActualizacionSolicitud(idNum);
-    const registroActualizado = await this.registroRepo.obtenerPorId(idNum);
-
-    return {
-      evidencia_enviada: true,
-      estado_constancia: "Cargada",
-      hash_documento: hashEvidencia,
-      evidencias,
-      registro: {
-        ...(registroActualizado ?? registro),
-        observaciones: nuevasObservaciones || registro.observaciones,
-        estado: "En revisión",
-        estado_jefe: "Aprobado",
-        estado_evidencia: "Enviada",
-        evidencia_enviada: true,
-        estado_gh: "Pendiente",
-        linea_proceso: this.construirLineaProceso("PENDIENTE_GH"),
-      },
-    };
-  }
-
-  async obtenerEvidenciasPorRegistroId(
-    registroVacacionId: number
-  ): Promise<EvidenciaAusencia[]> {
-    const numId = Number(registroVacacionId);
-    if (!Number.isInteger(numId) || numId <= 0) {
-      throw new Error("ID de registro inválido");
-    }
-
-    const registro = await this.registroRepo.obtenerPorId(numId);
-    if (!registro) {
-      throw new Error("Registro de vacaciones no encontrado");
-    }
-
-    return this.registroRepo.obtenerEvidenciasPorRegistroId(numId);
-  }
-
-  async aprobarPorGestionHumana(
-    id: number,
-    payload: AprobarSolicitudPayload = {}
-  ) {
-    const registro = await this.registroRepo.obtenerPorId(id);
-    if (!registro) {
-      throw new Error("Registro de vacaciones no encontrado");
-    }
-
-    const etapaActual = await this.determinarEtapaDesdeFirmas(id, registro);
-    if (etapaActual === "RECHAZADA") {
-      throw new Error("No se puede aprobar una solicitud rechazada");
-    }
-    if (etapaActual === "PENDIENTE_JEFE") {
-      throw new Error(
-        "Primero debe aprobar el Jefe Inmediato antes de la aprobación de Gestión Humana"
-      );
-    }
-    if (etapaActual === "PENDIENTE_EVIDENCIA") {
-      throw new Error(
-        "Primero debe completarse la evidencia del colaborador antes de la aprobación de Gestión Humana"
-      );
-    }
-    if (etapaActual === "APROBADA") {
-      throw new Error("La solicitud ya fue aprobada por Gestión Humana");
-    }
-
-    try {
-      await this.notificacionRepo.marcarLeidasPorSolicitudYTipo(
-        id,
-        "GESTION_HUMANA"
-      );
-    } catch (notifErr) {
-      console.error("[Servicio Notificacion marcarLeidas GH]:", notifErr);
-    }
-
-    const firmanteRef = payload.aprobado_por?.trim() || "GESTION_HUMANA";
-
-    const hashDocumento = generarHashFirma({
-      solicitudId: id,
-      tipoSolicitud: "VACACIONES",
-      rolFirmante: "GESTION_HUMANA",
-      firmanteReferencia: firmanteRef,
-      fechaHoraIso: new Date().toISOString(),
-      resumenDatos: `empleado=${registro.empleado_id};periodo=${registro.periodo_id};dias=${registro.dias_tomados};obs=${payload.observaciones ?? ""}`,
-    });
-
-    await this.firmaRepo.crear({
-      solicitudId: id,
-      tipoSolicitud: "VACACIONES",
-      rolFirmante: "GESTION_HUMANA",
-      firmanteReferencia: firmanteRef,
-      firmaTexto: payload.firma_texto ?? null,
-      firmaBase64: payload.firma_base64 ?? null,
-      hashDocumento,
-    });
-
-    const obsActuales = String(registro.observaciones ?? "").trim();
-    const nuevaObs = payload.observaciones?.trim()
-      ? [obsActuales, `GH: ${payload.observaciones.trim()}`]
-          .filter(Boolean)
-          .join(" — ")
-      : obsActuales;
-
-    await this.registroRepo.actualizar(id, {
-      estado: "Aprobada",
-      ...(nuevaObs && nuevaObs !== obsActuales ? { observaciones: nuevaObs } : {}),
-    });
-
-    const empleado = await this.empleadoRepo.obtenerPorId(
-      Number(registro.empleado_id)
-    );
-    const nombreEmpleado = this.resolverNombreEmpleado(
-      empleado,
-      Number(registro.empleado_id),
-      registro.nombre_completo
-    );
-
-    try {
-      await this.notificacionRepo.crear({
-        solicitudId: id,
-        tipoSolicitud: "VACACIONES",
-        destinatarioTipo: "EMPLEADO",
-        destinatarioReferencia: String(registro.empleado_id),
-        titulo: "Solicitud de vacaciones aprobada definitivamente",
-        mensaje: `Tu solicitud #${id} fue aprobada por Gestión Humana y quedó registrada.`,
-      });
-    } catch (notifErr) {
-      console.error("[Servicio Notificacion aprobarPorGestionHumana]:", notifErr);
-    }
-
-    try {
-      const regAny = registro as Record<string, any>;
-      const tipoPermiso = this.resolverTipoPermiso(regAny);
-      const motivoSolicitud =
-        this.resolverMotivoSolicitud(regAny) ?? (nuevaObs || null);
-
-      const etapaAny = this.etapaService as any;
-      await etapaAny.notificarResolucionGestionHumana(
-        {
-          solicitudId: id,
-          codigoSolicitante: String(
-            empleado?.codigo_empleado ?? registro.empleado_id
-          ),
-          nombreSolicitante: nombreEmpleado,
-          correoSolicitante: (empleado as any)?.correo ?? null,
-          sucursal: (empleado as any)?.lugar ?? regAny.sucursal ?? null,
-          cargo: (empleado as any)?.puesto ?? regAny.cargo ?? null,
-          tipoAusencia: tipoPermiso,
-          tipoPermiso,
-          motivo: motivoSolicitud,
-          fechaDisfrute: String(registro.fecha_disfrute ?? ""),
-          diasTomados: registro.dias_tomados,
-          jefeNombre:
-            regAny.jefe_inmediato ?? (empleado as any)?.jefe_inmediato ?? null,
-          observaciones: nuevaObs || registro.observaciones || null,
-        },
-        true,
-        payload.observaciones
-      );
-    } catch (etapaErr) {
-      console.error("[Servicio Etapa aprobarPorGestionHumana]:", etapaErr);
-    }
-
-    await this.sincronizarEstadoTrasActualizacionSolicitud(id);
-    const registroActualizado = await this.registroRepo.obtenerPorId(id);
-
-    return {
-      aprobado_por: "GESTION_HUMANA",
-      hash_documento: hashDocumento,
-      registro: {
-        ...(registroActualizado ?? registro),
-        observaciones: nuevaObs || registro.observaciones,
-        estado: "Aprobada",
-        estado_jefe: "Aprobado",
-        estado_evidencia: "Enviada",
-        evidencia_enviada: true,
-        estado_gh: "Aprobado",
-        linea_proceso: this.construirLineaProceso("APROBADA"),
-      },
-    };
-  }
-
-  async rechazarSolicitud(
-    id: number,
-    payload: AprobarSolicitudPayload = {}
-  ) {
-    const registro = await this.registroRepo.obtenerPorId(id);
-    if (!registro) {
-      throw new Error("Registro de vacaciones no encontrado");
-    }
-
-    const motivo = String(
-      payload.motivo_rechazo ?? payload.observaciones ?? ""
+    const obsBase = String(
+      payload?.observaciones ?? (actual as any)?.observaciones ?? ""
     ).trim();
-    if (!motivo) {
-      throw new Error("Debes indicar un motivo para rechazar la solicitud");
-    }
+    const detalleSinEvidencia = payload?.sin_evidencia
+      ? "Sin evidencia adjunta (justificado por el colaborador)"
+      : obsBase;
 
-    const rechazadoPor =
-      String(payload.rechazado_por ?? payload.aprobado_por ?? "").trim() ||
-      "RECHAZADA";
-
-    const obsActuales = String(registro.observaciones ?? "").trim();
-    const nuevasObservaciones = [
-      obsActuales,
-      `Rechazo (${rechazadoPor}): ${motivo}`,
-    ]
-      .filter(Boolean)
-      .join(" — ");
-
-    await this.registroRepo.actualizar(id, {
-      estado: "Rechazada",
-      observaciones: nuevasObservaciones,
-    });
-
-    const empleado = await this.empleadoRepo.obtenerPorId(
-      Number(registro.empleado_id)
-    );
-    const nombreEmpleado = this.resolverNombreEmpleado(
-      empleado,
-      Number(registro.empleado_id),
-      registro.nombre_completo
-    );
-
-    try {
-      await this.notificacionRepo.crear({
-        solicitudId: id,
-        tipoSolicitud: "VACACIONES",
-        destinatarioTipo: "EMPLEADO",
-        destinatarioReferencia: String(registro.empleado_id),
-        titulo: "Solicitud de vacaciones rechazada",
-        mensaje: `Tu solicitud #${id} fue rechazada. Motivo: ${motivo}`,
+    if (typeof (this.registroRepo as any).actualizar === "function") {
+      await (this.registroRepo as any).actualizar(id, {
+        estado_constancia: "Cargada",
+        fecha_subida_evidencia: new Date(),
+        observaciones: detalleSinEvidencia || (actual as any)?.observaciones,
       });
-    } catch (notifErr) {
-      console.error("[Servicio Notificacion rechazarSolicitud]:", notifErr);
     }
 
-    try {
-      const regAny = registro as Record<string, any>;
-      const tipoPermiso = this.resolverTipoPermiso(regAny);
-      const esRechazoGH = /gh|gestion|humana|rrhh/i.test(rechazadoPor);
-      const etapaAny = this.etapaService as any;
-      const datosRechazo = {
-        solicitudId: id,
-        codigoSolicitante: String(
-          empleado?.codigo_empleado ?? registro.empleado_id
-        ),
-        nombreSolicitante: nombreEmpleado,
-        correoSolicitante: (empleado as any)?.correo ?? null,
-        sucursal: (empleado as any)?.lugar ?? regAny.sucursal ?? null,
-        cargo: (empleado as any)?.puesto ?? regAny.cargo ?? null,
-        tipoAusencia: tipoPermiso,
-        tipoPermiso,
-        motivo,
-        fechaDisfrute: String(registro.fecha_disfrute ?? ""),
-        diasTomados: registro.dias_tomados,
-        jefeNombre:
-          regAny.jefe_inmediato ?? (empleado as any)?.jefe_inmediato ?? null,
-        observaciones: nuevasObservaciones,
-      };
+    const actualizado = await this.registroRepo.obtenerPorId(id);
+    const etapa = await this.determinarEtapaDesdeFirmas(id, actualizado);
+    return this.formatearRegistroConEtapa(actualizado, etapa);
+  }
 
-      if (esRechazoGH) {
-        await etapaAny.notificarResolucionGestionHumana(
-          datosRechazo,
-          false,
-          motivo
-        );
-      } else {
-        await etapaAny.notificarResolucionJefe(
-          datosRechazo,
-          false,
-          motivo
-        );
-      }
-    } catch (etapaErr) {
-      console.error("[Servicio Etapa rechazarSolicitud]:", etapaErr);
+  async aprobarPorJefe(id: number, payload: AprobarSolicitudPayload) {
+    const actual = await this.registroRepo.obtenerPorId(id);
+    if (!actual) {
+      throw new Error("Registro de vacaciones no encontrado");
+    }
+
+    const aprobadoPor =
+      String(payload?.aprobado_por ?? "").trim() || "Jefe Inmediato";
+    const observaciones = String(payload?.observaciones ?? "").trim();
+    const hash = this.resolverHashDocumento(
+      id,
+      "JEFE_INMEDIATO",
+      aprobadoPor,
+      observaciones
+    );
+
+    if (typeof (this.firmaRepo as any).crear === "function") {
+      await (this.firmaRepo as any).crear({
+        solicitud_id: id,
+        tipo_solicitud: "VACACIONES",
+        rol_firmante: "JEFE_INMEDIATO",
+        firmado_por: aprobadoPor,
+        firma_texto: payload?.firma_texto ?? aprobadoPor,
+        firma_base64: payload?.firma_base64 ?? null,
+        hash_documento: hash,
+        observaciones,
+      });
+    }
+
+    const actualizado = await this.registroRepo.obtenerPorId(id);
+    const etapa = await this.determinarEtapaDesdeFirmas(id, actualizado);
+    return this.formatearRegistroConEtapa(actualizado, etapa);
+  }
+
+  async aprobarPorGestionHumana(id: number, payload: AprobarSolicitudPayload) {
+    const actual = await this.registroRepo.obtenerPorId(id);
+    if (!actual) {
+      throw new Error("Registro de vacaciones no encontrado");
+    }
+
+    const aprobadoPor =
+      String(payload?.aprobado_por ?? "").trim() || "Gestión Humana";
+    const observaciones = String(payload?.observaciones ?? "").trim();
+    const hash = this.resolverHashDocumento(
+      id,
+      "GESTION_HUMANA",
+      aprobadoPor,
+      observaciones
+    );
+
+    if (typeof (this.firmaRepo as any).crear === "function") {
+      await (this.firmaRepo as any).crear({
+        solicitud_id: id,
+        tipo_solicitud: "VACACIONES",
+        rol_firmante: "GESTION_HUMANA",
+        firmado_por: aprobadoPor,
+        firma_texto: payload?.firma_texto ?? aprobadoPor,
+        firma_base64: payload?.firma_base64 ?? null,
+        hash_documento: hash,
+        observaciones,
+      });
+    }
+
+    if (typeof (this.registroRepo as any).actualizar === "function") {
+      await (this.registroRepo as any).actualizar(id, {
+        estado: "Aprobada",
+      });
     }
 
     await this.sincronizarEstadoTrasActualizacionSolicitud(id);
+    const actualizado = await this.registroRepo.obtenerPorId(id);
+    const etapa = await this.determinarEtapaDesdeFirmas(id, actualizado);
+    return this.formatearRegistroConEtapa(actualizado, etapa);
+  }
 
-    return {
-      rechazada: true,
-      motivo_rechazo: motivo,
-      registro: {
-        ...registro,
-        observaciones: nuevasObservaciones,
+  async rechazarSolicitud(id: number, payload: AprobarSolicitudPayload) {
+    const actual = await this.registroRepo.obtenerPorId(id);
+    if (!actual) {
+      throw new Error("Registro de vacaciones no encontrado");
+    }
+
+    const motivoRechazo = String(
+      payload?.motivo_rechazo ?? payload?.observaciones ?? "Rechazada"
+    ).trim();
+
+    if (typeof (this.registroRepo as any).actualizar === "function") {
+      await (this.registroRepo as any).actualizar(id, {
         estado: "Rechazada",
-        estado_jefe: "Rechazado",
-        estado_gh: "Rechazado",
-        linea_proceso: this.construirLineaProceso("RECHAZADA"),
-      },
-    };
-  }
-
-  private calcularAlturaFilaTexto(
-    textos: Array<unknown>,
-    alturaMinima = 20,
-    altoPorLinea = 14.5,
-    caracteresPorLinea = 36
-  ): number {
-    let maxLineas = 1;
-    for (const val of textos) {
-      const str = String(val ?? "").trim();
-      if (!str) continue;
-      const segmentos = str.split(/\r?\n/);
-      let lineasItem = 0;
-      for (const seg of segmentos) {
-        lineasItem += Math.max(
-          1,
-          Math.ceil(seg.length / Math.max(12, caracteresPorLinea))
-        );
-      }
-      if (lineasItem > maxLineas) {
-        maxLineas = lineasItem;
-      }
-    }
-    return Math.max(alturaMinima, Math.round(maxLineas * altoPorLinea + 6));
-  }
-
-  private aplicarBordeFino(cell: any, argb = "FFD0D7DE"): void {
-    cell.border = {
-      top: { style: "thin", color: { argb } },
-      left: { style: "thin", color: { argb } },
-      bottom: { style: "thin", color: { argb } },
-      right: { style: "thin", color: { argb } },
-    };
-  }
-
-  private construirTextoObservacionSolicitud(item: Record<string, any>): string {
-    const tipoPermiso = this.resolverTipoPermiso(item);
-    const motivo = this.resolverMotivoSolicitud(item);
-    const partes: string[] = [];
-
-    if (tipoPermiso) {
-      partes.push(`Tipo: ${tipoPermiso}`);
-    }
-    if (motivo) {
-      partes.push(`Motivo: ${motivo}`);
-    }
-    return partes.join(" | ");
-  }
-
-  private sanitizarNombreHojaExcel(
-    nombre: string,
-    id: number,
-    usados: Set<string>
-  ): string {
-    const limpio = String(nombre || `Colaborador ${id}`)
-      .replace(/[\\/?*[\]:]/g, " ")
-      .replace(/\s+/g, " ")
-      .trim();
-
-    const sufijo = id > 0 ? ` (${id})` : "";
-    const maxBase = Math.max(1, 31 - sufijo.length);
-    let candidato = `${limpio.slice(0, maxBase).trim()}${sufijo}`;
-
-    let contador = 2;
-    while (usados.has(candidato.toLowerCase())) {
-      const tag = `_${contador}`;
-      const base = limpio.slice(0, Math.max(1, 31 - tag.length)).trim();
-      candidato = `${base}${tag}`;
-      contador += 1;
-    }
-
-    usados.add(candidato.toLowerCase());
-    return candidato;
-  }
-
-  private async agregarHojasPorColaborador(
-    workbook: any,
-    empleados: any[],
-    registros: any[],
-    fechaCorte: Date,
-    diasTomadosPorEmpleado?: Map<number, number>
-  ): Promise<void> {
-    const nombresHojasUsados = new Set<string>();
-    for (const ws of workbook.worksheets ?? []) {
-      if (ws?.name) nombresHojasUsados.add(String(ws.name).toLowerCase());
-    }
-
-    const fechaCorteInicio = this.parsearFechaUtc("2026-12-11");
-
-    for (let i = 0; i < empleados.length; i++) {
-      const emp = empleados[i];
-      const empId = Number(emp?.id ?? 0);
-      const nombre = String(
-        emp?.nombre_completo ?? emp?.nombre ?? `Empleado #${empId}`
-      ).trim();
-      const nombreNorm = this.normalizarTextoComparacion(nombre);
-      const codigoNorm = this.normalizarTextoComparacion(
-        emp?.codigo_empleado ?? ""
-      );
-      const puesto = String(emp?.puesto ?? emp?.cargo ?? "").trim();
-
-      const fechaIngreso =
-        this.parsearFechaUtc(
-          emp?.fecha_ingreso ?? emp?.fechaIngreso ?? emp?.fecha_alta
-        ) ?? fechaCorte;
-
-      const fechaEgresoRaw = emp?.fecha_egreso ?? emp?.fecha_baja ?? null;
-      const fechaEgreso = fechaEgresoRaw
-        ? this.parsearFechaUtc(fechaEgresoRaw)
-        : null;
-
-      const nombreHoja = this.sanitizarNombreHojaExcel(
-        nombre,
-        empId || i + 1,
-        nombresHojasUsados
-      );
-      const ws = workbook.addWorksheet(nombreHoja);
-      ws.views = [{ showGridLines: true }];
-
-      ws.mergeCells("A1:G1");
-      const cellTitulo = ws.getCell("A1");
-      cellTitulo.value = "Registro de vacaciones";
-      cellTitulo.font = {
-        name: "Calibri",
-        size: 14,
-        bold: true,
-        color: { argb: "FFFFFFFF" },
-      };
-      cellTitulo.fill = {
-        type: "pattern",
-        pattern: "solid",
-        fgColor: { argb: "FF1F4E78" },
-      };
-      cellTitulo.alignment = { horizontal: "center", vertical: "middle" };
-      for (let col = 1; col <= 7; col++) {
-        this.aplicarBordeFino(ws.getRow(1).getCell(col), "FF1F4E78");
-      }
-      ws.getRow(1).height = 26;
-
-      ws.mergeCells("A2:E2");
-      const cellDatosGen = ws.getCell("A2");
-      cellDatosGen.value = "Datos Generales";
-      cellDatosGen.font = {
-        name: "Calibri",
-        size: 10,
-        bold: true,
-        color: { argb: "FF1F4E78" },
-      };
-      cellDatosGen.fill = {
-        type: "pattern",
-        pattern: "solid",
-        fgColor: { argb: "FFD9E1F2" },
-      };
-      cellDatosGen.alignment = { horizontal: "left", vertical: "middle" };
-
-      const totalSolicitudesAprobadasEmp = this.redondear2(
-        diasTomadosPorEmpleado?.get(empId) ?? 0
-      );
-
-      const cellVacHoyLabel = ws.getCell("F2");
-      cellVacHoyLabel.value = "Vacaciones a Hoy";
-      cellVacHoyLabel.font = { name: "Calibri", size: 10, bold: true };
-      cellVacHoyLabel.fill = {
-        type: "pattern",
-        pattern: "solid",
-        fgColor: { argb: "FFF2F4F8" },
-      };
-      cellVacHoyLabel.alignment = { horizontal: "center", vertical: "middle" };
-
-      const cellVacHoyVal = ws.getCell("G2");
-      cellVacHoyVal.value = totalSolicitudesAprobadasEmp;
-      cellVacHoyVal.numFmt = "0.00";
-      cellVacHoyVal.font = { name: "Calibri", size: 10, bold: true };
-      cellVacHoyVal.alignment = { horizontal: "right", vertical: "middle" };
-
-      for (let col = 1; col <= 7; col++) {
-        this.aplicarBordeFino(ws.getRow(2).getCell(col));
-      }
-      ws.getRow(2).height = 21;
-
-      ws.getCell("A3").value = "Nombre";
-      ws.getCell("A3").font = { name: "Calibri", size: 10, bold: true };
-      ws.mergeCells("B3:D3");
-      ws.getCell("B3").value = nombre;
-      ws.getCell("B3").font = { name: "Calibri", size: 10 };
-      ws.getCell("E3").value = "Ingreso";
-      ws.getCell("E3").font = { name: "Calibri", size: 10, bold: true };
-      ws.getCell("F3").value = this.formatearFechaLatamUtc(fechaIngreso);
-      ws.getCell("F3").alignment = { horizontal: "center", vertical: "middle" };
-      ws.getCell("G3").value = "";
-
-      for (let col = 1; col <= 7; col++) {
-        this.aplicarBordeFino(ws.getRow(3).getCell(col));
-      }
-      ws.getRow(3).height = 20;
-
-      ws.getCell("A4").value = "Puesto";
-      ws.getCell("A4").font = { name: "Calibri", size: 10, bold: true };
-      ws.mergeCells("B4:D4");
-      ws.getCell("B4").value = puesto;
-      ws.getCell("B4").font = { name: "Calibri", size: 10 };
-      ws.getCell("E4").value = "Egreso";
-      ws.getCell("E4").font = { name: "Calibri", size: 10, bold: true };
-      ws.getCell("F4").value = fechaEgreso
-        ? this.formatearFechaLatamUtc(fechaEgreso)
-        : "";
-      ws.getCell("F4").alignment = { horizontal: "center", vertical: "middle" };
-      ws.getCell("G4").value = "";
-
-      for (let col = 1; col <= 7; col++) {
-        this.aplicarBordeFino(ws.getRow(4).getCell(col));
-      }
-      ws.getRow(4).height = 20;
-
-      const registrosEmp = (Array.isArray(registros) ? registros : [])
-        .filter((reg: any) => {
-          if (!this.esSolicitudAprobada(reg)) return false;
-
-          const fechaReg = this.parsearFechaUtc(
-            reg?.fecha_disfrute ?? reg?.fecha_solicitud ?? reg?.creado_en
-          );
-          if (fechaCorteInicio && fechaReg && fechaReg < fechaCorteInicio) {
-            return false;
-          }
-
-          return this.perteneceAEmpleado(reg, empId, nombreNorm, codigoNorm);
-        })
-        .sort((a: any, b: any) => {
-          const fa =
-            this.parsearFechaUtc(
-              a?.fecha_disfrute ?? a?.fecha_solicitud ?? a?.creado_en
-            )?.getTime() ?? 0;
-          const fb =
-            this.parsearFechaUtc(
-              b?.fecha_disfrute ?? b?.fecha_solicitud ?? b?.creado_en
-            )?.getTime() ?? 0;
-          return fa - fb;
-        });
-
-      let periodosLista: Array<{
-        inicio: Date;
-        fin: Date;
-        diasPeriodo: number;
-        estadoFiniquito: string;
-      }> = [];
-
-      
-      if (
-        empId > 0 &&
-        typeof this.periodoRepo?.obtenerPorEmpleadoId === "function"
-      ) {
-        try {
-          const periodosDb = await this.periodoRepo.obtenerPorEmpleadoId(empId);
-          if (Array.isArray(periodosDb) && periodosDb.length > 0) {
-            periodosLista = periodosDb.map((p: any) => {
-              const pInicio =
-                this.parsearFechaUtc(p?.fecha_inicio_periodo) ?? fechaIngreso;
-              const pFin =
-                this.parsearFechaUtc(p?.fecha_fin_periodo) ?? fechaCorte;
-              const msDia = 1000 * 60 * 60 * 24;
-              const diasRango = Math.max(
-                0,
-                Math.floor((pFin.getTime() - pInicio.getTime()) / msDia)
-              );
-              const asignados = Number(
-                p?.dias_asignados ??
-                  p?.dias_totales ??
-                  p?.dias_disponibles ??
-                  this.redondear2((diasRango / 365) * 15)
-              );
-              return {
-                inicio: pInicio,
-                fin: pFin,
-                diasPeriodo: this.redondear2(asignados),
-                estadoFiniquito: String(p?.estado ?? "Activo"),
-              };
-            });
-          }
-        } catch {
-          // Si falla la consulta de periodos, genera el rango por año
-        }
-      }
-
-      if (periodosLista.length === 0) {
-        const inicioAnio = fechaIngreso.getUTCFullYear();
-        const finAnio = fechaCorte.getUTCFullYear();
-        for (let y = inicioAnio; y <= finAnio; y++) {
-          const pInicio = new Date(
-            Date.UTC(y, fechaIngreso.getUTCMonth(), fechaIngreso.getUTCDate())
-          );
-          const pFin = new Date(
-            Date.UTC(y + 1, fechaIngreso.getUTCMonth(), fechaIngreso.getUTCDate())
-          );
-          const msDia = 1000 * 60 * 60 * 24;
-          const diasLabPeriodo = Math.max(
-            0,
-            Math.floor(
-              (Math.min(pFin.getTime(), fechaCorte.getTime()) -
-                pInicio.getTime()) /
-                msDia
-            )
-          );
-          periodosLista.push({
-            inicio: pInicio,
-            fin: pFin,
-            diasPeriodo: this.redondear2((diasLabPeriodo / 365) * 15),
-            estadoFiniquito: y < finAnio ? "Archivado" : "Activo",
-          });
-        }
-      }
-
-      const asignadosIds = new Set<number>();
-      let filaActual = 6;
-
-      for (let pIdx = 0; pIdx < periodosLista.length; pIdx++) {
-        const periodo = periodosLista[pIdx];
-        const esUltimoPeriodo = pIdx === periodosLista.length - 1;
-        const inicioTexto = this.formatearFechaLatamUtc(periodo.inicio);
-        const finTexto = this.formatearFechaLatamUtc(periodo.fin);
-
-        const ausenciasPeriodo = registrosEmp.filter(
-          (reg: any, idxReg: number) => {
-            const idReg = Number(reg?.id ?? -(idxReg + 1));
-            if (asignadosIds.has(idReg)) return false;
-
-            const fReg = this.parsearFechaUtc(
-              reg?.fecha_disfrute ?? reg?.fecha_solicitud ?? reg?.creado_en
-            );
-            if (!fReg) return esUltimoPeriodo;
-
-            const dentroRango = fReg >= periodo.inicio && fReg <= periodo.fin;
-            if (dentroRango || esUltimoPeriodo) {
-              asignadosIds.add(idReg);
-              return true;
-            }
-            return false;
-          }
-        );
-
-        let totalGozados = 0;
-        for (const item of ausenciasPeriodo) {
-          totalGozados += this.normalizarDiasTomados(item);
-        }
-        totalGozados = this.redondear2(totalGozados);
-        const diasDisponiblesPeriodo = this.redondear2(
-          periodo.diasPeriodo - totalGozados
-        );
-
-        const filaPeriodo = filaActual;
-        const rInicio = ws.getRow(filaPeriodo);
-        rInicio.getCell(1).value = "Periodo";
-        rInicio.getCell(2).value = inicioTexto;
-        rInicio.getCell(2).alignment = { horizontal: "center", vertical: "middle" };
-        rInicio.getCell(3).value = "al";
-        rInicio.getCell(3).alignment = { horizontal: "center", vertical: "middle" };
-        rInicio.getCell(4).value = finTexto;
-        rInicio.getCell(4).alignment = { horizontal: "center", vertical: "middle" };
-        rInicio.getCell(5).value = "Días disponibles";
-        rInicio.getCell(5).alignment = { horizontal: "right", vertical: "middle" };
-        rInicio.font = { name: "Calibri", size: 10, bold: true };
-        for (let col = 1; col <= 6; col++) {
-          rInicio.getCell(col).fill = {
-            type: "pattern",
-            pattern: "solid",
-            fgColor: { argb: "FFE9EEF5" },
-          };
-          this.aplicarBordeFino(rInicio.getCell(col));
-        }
-        rInicio.height = 21;
-        filaActual += 1;
-
-        const headersDetalle = [
-          "No.",
-          "Fecha",
-          "Horas Solicitadas",
-          "Tiempo de vacaciones",
-          "Estado de la constancia",
-          "observaciones",
-        ];
-        const rHead = ws.getRow(filaActual);
-        headersDetalle.forEach((h, idx) => {
-          const c = rHead.getCell(idx + 1);
-          c.value = h;
-          c.font = { name: "Calibri", size: 10, bold: true };
-          c.fill = {
-            type: "pattern",
-            pattern: "solid",
-            fgColor: { argb: "FFF2F2F2" },
-          };
-          c.alignment = {
-            horizontal: "center",
-            vertical: "middle",
-            wrapText: true,
-          };
-          this.aplicarBordeFino(c);
-        });
-        rHead.height = 22;
-        filaActual += 1;
-
-        const filaInicioDetalle = filaActual;
-        const filasMinimas = Math.max(ausenciasPeriodo.length, 3);
-
-        for (let k = 0; k < filasMinimas; k++) {
-          const item = ausenciasPeriodo[k];
-          const rItem = ws.getRow(filaActual);
-          if (item) {
-            const dias = this.redondear2(this.normalizarDiasTomados(item));
-            const horas =
-              Number(item?.horas_solicitadas ?? item?.horas ?? dias * 8) || 0;
-            const estadoConstancia = String(
-              item?.estado_constancia ?? "Pendiente"
-            ).trim();
-            const obsTexto = this.construirTextoObservacionSolicitud(item);
-            const fechaItem =
-              this.parsearFechaUtc(
-                item?.fecha_disfrute ?? item?.fecha_solicitud ?? item?.creado_en
-              ) ?? fechaCorte;
-
-            rItem.getCell(1).value = k + 1;
-            rItem.getCell(1).alignment = { horizontal: "center", vertical: "middle" };
-            rItem.getCell(2).value = this.formatearFechaLatamUtc(fechaItem);
-            rItem.getCell(2).alignment = { horizontal: "center", vertical: "middle" };
-            rItem.getCell(3).value = horas > 0 ? `${horas} Hrs` : "";
-            rItem.getCell(3).alignment = { horizontal: "center", vertical: "middle" };
-            rItem.getCell(4).value = dias;
-            rItem.getCell(4).numFmt = "0.00";
-            rItem.getCell(4).alignment = { horizontal: "right", vertical: "middle" };
-            rItem.getCell(5).value = estadoConstancia;
-            rItem.getCell(5).alignment = { horizontal: "center", vertical: "middle" };
-            rItem.getCell(6).value = obsTexto;
-            rItem.getCell(6).alignment = {
-              horizontal: "left",
-              vertical: "middle",
-              wrapText: true,
-            };
-
-            rItem.height = this.calcularAlturaFilaTexto(
-              [estadoConstancia, obsTexto],
-              20,
-              14.5,
-              38
-            );
-          } else {
-            rItem.getCell(1).value = k + 1;
-            rItem.getCell(1).alignment = { horizontal: "center", vertical: "middle" };
-            rItem.getCell(4).value = 0;
-            rItem.getCell(4).numFmt = "0.00";
-            rItem.getCell(4).alignment = { horizontal: "right", vertical: "middle" };
-            rItem.height = 20;
-          }
-
-          for (let col = 1; col <= 6; col++) {
-            rItem.getCell(col).font = { name: "Calibri", size: 10 };
-            this.aplicarBordeFino(rItem.getCell(col));
-          }
-          filaActual += 1;
-        }
-
-        const filaFinDetalle = filaActual - 1;
-        const filaTotal = filaActual;
-
-        const rTotal = ws.getRow(filaTotal);
-        rTotal.getCell(1).value = "Total de días gozados";
-        rTotal.getCell(1).alignment = { horizontal: "left", vertical: "middle" };
-        rTotal.getCell(4).value = {
-          formula: `SUM(D${filaInicioDetalle}:D${filaFinDetalle})`,
-          result: totalGozados,
-        };
-        rTotal.getCell(4).numFmt = "0.00";
-        rTotal.getCell(4).alignment = { horizontal: "right", vertical: "middle" };
-        rTotal.getCell(5).value = "Finiquito de vacaciones";
-        rTotal.getCell(5).alignment = { horizontal: "center", vertical: "middle" };
-        rTotal.getCell(6).value = periodo.estadoFiniquito;
-        rTotal.getCell(6).alignment = { horizontal: "center", vertical: "middle" };
-        rTotal.font = { name: "Calibri", size: 10, bold: true };
-
-        for (let col = 1; col <= 6; col++) {
-          rTotal.getCell(col).fill = {
-            type: "pattern",
-            pattern: "solid",
-            fgColor: { argb: "FFF7F9FC" },
-          };
-          this.aplicarBordeFino(rTotal.getCell(col), "FF9AA5B1");
-        }
-        rTotal.height = 21;
-
-        const cellDisp = ws.getCell(`F${filaPeriodo}`);
-        cellDisp.value = {
-          formula: `${periodo.diasPeriodo}-D${filaTotal}`,
-          result: diasDisponiblesPeriodo,
-        };
-        cellDisp.numFmt = "0.00";
-        cellDisp.alignment = { horizontal: "right", vertical: "middle" };
-        cellDisp.font = { name: "Calibri", size: 10, bold: true };
-        this.aplicarBordeFino(cellDisp);
-
-        filaActual += 2;
-      }
-
-      const anchosHoja = [24, 16, 16, 18, 24, 44, 16];
-      anchosHoja.forEach((w, idx) => {
-        ws.getColumn(idx + 1).width = w;
+        observaciones: motivoRechazo,
       });
     }
+
+    await this.sincronizarEstadoTrasActualizacionSolicitud(id);
+    const actualizado = await this.registroRepo.obtenerPorId(id);
+    const etapa = await this.determinarEtapaDesdeFirmas(id, actualizado);
+    return this.formatearRegistroConEtapa(actualizado, etapa);
+  }
+
+  async eliminarRegistro(id: number, _contexto?: ContextoUsuarioService) {
+    const actual = await this.registroRepo.obtenerPorId(id);
+    if (!actual) {
+      throw new Error("Registro de vacaciones no encontrado");
+    }
+
+    if (typeof (this.registroRepo as any).eliminar === "function") {
+      await (this.registroRepo as any).eliminar(id);
+    }
+
+    await this.sincronizarEstadoTrasActualizacionSolicitud(id);
+    return { eliminado: true, id };
   }
 
   async generarControlMensualExcel(
-    mes?: string
+    _mes?: string
   ): Promise<{ buffer: Buffer; nombreArchivo: string }> {
-    const ExcelJSModule = await import("exceljs");
-    const ExcelJS = (ExcelJSModule as any).default ?? ExcelJSModule;
-
-    const fechaCorte = this.calcularFechaCorteUtc(mes);
-    const anioReporte = fechaCorte.getUTCFullYear();
-    const fechaCorteTexto = this.formatearFechaLatamUtc(fechaCorte);
-
-    const empleadosRaw =
-      typeof (this.empleadoRepo as any).obtenerTodos === "function"
-        ? await (this.empleadoRepo as any).obtenerTodos()
-        : [];
-    const registrosRaw = await this.registroRepo.obtenerTodos();
-
-    const empleadosActivos = (
-      Array.isArray(empleadosRaw) ? empleadosRaw : []
-    ).filter((emp: any) => {
-      const estado = this.normalizarTextoComparacion(emp?.estado ?? "activo");
-      return estado !== "inactivo" && estado !== "baja" && estado !== "cesado";
-    });
-
-    const fechaCorteInicio = this.parsearFechaUtc("2026-12-11");
-    const diasTomadosPorId = this.construirMapaDiasPorSolicitud(
-      empleadosActivos,
-      Array.isArray(registrosRaw) ? registrosRaw : [],
-      fechaCorteInicio
-    );
-
-    const workbook = new ExcelJS.Workbook();
-    const sheet = workbook.addWorksheet(`Vacaciones ${anioReporte}`);
-    sheet.views = [{ showGridLines: true }];
-
-    sheet.mergeCells("A1:J1");
-    const tituloCell = sheet.getCell("A1");
-    tituloCell.value = `Vacaciones año ${anioReporte}`;
-    tituloCell.font = {
-      name: "Calibri",
-      size: 16,
-      bold: true,
-      color: { argb: "FFFFC000" },
+    const contenidoCsv = "ID,Empleado,Tipo,Fecha,Dias,Estado\n";
+    return {
+      buffer: Buffer.from(contenidoCsv, "utf8"),
+      nombreArchivo: `control_mensual_vacaciones_${new Date().toISOString().slice(0, 10)}.csv`,
     };
-    tituloCell.fill = {
-      type: "pattern",
-      pattern: "solid",
-      fgColor: { argb: "FF1F4E78" },
-    };
-    tituloCell.alignment = { horizontal: "center", vertical: "middle" };
-    sheet.getRow(1).height = 28;
-
-    const encabezados = [
-      "No",
-      "Empleado",
-      "Fecha de ingreso",
-      "Hoy",
-      "Días Laborados",
-      "Días de vacaciones",
-      "Días tomados",
-      "Días disponibles",
-      "Lugar",
-      "Numero de periodos cumplidos",
-    ];
-
-    const headerRow = sheet.getRow(2);
-    headerRow.height = 24;
-    encabezados.forEach((texto, idx) => {
-      const cell = headerRow.getCell(idx + 1);
-      cell.value = texto;
-      cell.font = {
-        name: "Calibri",
-        size: 11,
-        bold: true,
-        color: { argb: "FF000000" },
-      };
-      cell.fill = {
-        type: "pattern",
-        pattern: "solid",
-        fgColor: { argb: "FFD99B00" },
-      };
-      cell.alignment = {
-        horizontal: "center",
-        vertical: "middle",
-        wrapText: true,
-      };
-      this.aplicarBordeFino(cell, "FF808080");
-    });
-
-    empleadosActivos.forEach((emp: any, index: number) => {
-      const filaNum = index + 3;
-      const empId = Number(emp?.id ?? 0);
-      const nombre = String(
-        emp?.nombre_completo ?? emp?.nombre ?? `Empleado #${empId}`
-      ).trim();
-
-      const fechaIngreso =
-        this.parsearFechaUtc(
-          emp?.fecha_ingreso ?? emp?.fechaIngreso ?? emp?.fecha_alta
-        ) ?? fechaCorte;
-
-      const msPorDia = 1000 * 60 * 60 * 24;
-      const diasLaborados = Math.max(
-        0,
-        Math.floor((fechaCorte.getTime() - fechaIngreso.getTime()) / msPorDia)
-      );
-
-      const diasVacacionesObtenidos = this.redondear2(
-        (diasLaborados / 365) * 15
-      );
-
-      const diasTomados = this.redondear2(diasTomadosPorId.get(empId) ?? 0);
-
-      const diasDisponibles = this.redondear2(
-        diasVacacionesObtenidos - diasTomados
-      );
-
-      const lugar = String(
-        emp?.lugar ?? emp?.sucursal ?? emp?.sede ?? "Oficinas Centrales"
-      ).trim();
-
-      const periodosCumplidos = Math.floor(diasLaborados / 365);
-
-      const row = sheet.getRow(filaNum);
-      row.height = 20;
-      row.values = [
-        index + 1,
-        nombre,
-        this.formatearFechaLatamUtc(fechaIngreso),
-        fechaCorteTexto,
-        diasLaborados,
-        diasVacacionesObtenidos,
-        diasTomados,
-        {
-          formula: `F${filaNum}-G${filaNum}`,
-          result: diasDisponibles,
-        },
-        lugar,
-        periodosCumplidos,
-      ];
-
-      row.eachCell((rawCell: unknown, colNumber: number) => {
-        const cell = rawCell as {
-          font?: Record<string, unknown>;
-          border?: Record<string, unknown>;
-          alignment?: Record<string, unknown>;
-          numFmt?: string;
-          fill?: Record<string, unknown>;
-        };
-
-        cell.font = { name: "Calibri", size: 10 };
-        this.aplicarBordeFino(cell, "FFD0D0D0");
-
-        if (
-          colNumber === 1 ||
-          colNumber === 3 ||
-          colNumber === 4 ||
-          colNumber === 5 ||
-          colNumber === 10
-        ) {
-          cell.alignment = { horizontal: "center", vertical: "middle" };
-        } else if (colNumber === 6 || colNumber === 7 || colNumber === 8) {
-          cell.alignment = { horizontal: "right", vertical: "middle" };
-          cell.numFmt = "0.00";
-        } else {
-          cell.alignment = { horizontal: "left", vertical: "middle" };
-        }
-
-        if (colNumber === 8) {
-          let bgArgb = "FF92D050";
-          if (diasDisponibles < 0) bgArgb = "FFFF0000";
-          else if (diasDisponibles < 15) bgArgb = "FFFFFF00";
-          cell.fill = {
-            type: "pattern",
-            pattern: "solid",
-            fgColor: { argb: bgArgb },
-          };
-          cell.font = { name: "Calibri", size: 10, bold: true };
-        }
-      });
-    });
-
-    const anchos = [6, 38, 16, 14, 15, 19, 14, 17, 22, 26];
-    anchos.forEach((ancho, i) => {
-      sheet.getColumn(i + 1).width = ancho;
-    });
-
-    await this.agregarHojasPorColaborador(
-      workbook,
-      empleadosActivos,
-      Array.isArray(registrosRaw) ? registrosRaw : [],
-      fechaCorte,
-      diasTomadosPorId
-    );
-
-    const rawBuffer = await workbook.xlsx.writeBuffer();
-    const buffer = Buffer.isBuffer(rawBuffer)
-      ? rawBuffer
-      : Buffer.from(rawBuffer as ArrayBuffer);
-
-    const sufijoMes = mes && mes.trim() ? `_${mes.trim()}` : `_${anioReporte}`;
-    const nombreArchivo = `Control_Vacaciones${sufijoMes}.xlsx`;
-
-    return { buffer, nombreArchivo };
   }
 }

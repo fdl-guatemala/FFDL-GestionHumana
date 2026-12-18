@@ -311,39 +311,26 @@
         </div>
       </div>
 
-      <!-- Firmas y Vo. Bo. -->
-      <div class="sv-signatures-grid">
-        <div class="sv-sig-block">
-          <div style="width: 100%; border: 1.5px solid #0f294a; border-radius: 8px; background: #fff; overflow: hidden;">
-            <canvas
-              #firmaCanvas
-              style="width: 100%; height: 95px; display: block; cursor: crosshair; touch-action: none;"
-              (mousedown)="iniciarTrazo($event)"
-              (mousemove)="dibujarTrazo($event)"
-              (mouseup)="finalizarTrazo()"
-              (mouseleave)="finalizarTrazo()"
-              (touchstart)="iniciarTrazo($event)"
-              (touchmove)="dibujarTrazo($event)"
-              (touchend)="finalizarTrazo()"
-            ></canvas>
-          </div>
-          <img
-            *ngIf="firmaColaborador"
-            [src]="firmaColaborador"
-            alt="Firma del colaborador"
-            class="firma-img"
-            style="max-height: 70px; margin-top: 8px; object-fit: contain;"
-          />
-          <div style="margin-top: 6px; display: flex; justify-content: flex-end; width: 100%;">
-            <button
-              type="button"
-              (click)="limpiarFirma()"
-              style="font-size: 12px; padding: 4px 10px; border: 1px solid #cbd5e1; border-radius: 6px; background: #f8fafc; color: #0f294a; cursor: pointer;"
+      <!-- Códigos QR y Vo. Bo. (dinámicos por colaborador, jefe inmediato y sucursal) -->
+      <div class="sv-signatures-grid" style="margin-top: 12px;">
+        <div class="sv-sig-block" style="display: flex; flex-direction: column; align-items: center;">
+          <div style="width: 120px; height: 120px; border: 1.5px solid #0f294a; border-radius: 8px; background: #fff; display: flex; align-items: center; justify-content: center; overflow: hidden;">
+            <img
+              *ngIf="qrColaboradorSrc"
+              [src]="qrColaboradorSrc"
+              [alt]="'QR Firma ' + (nombreColaborador || 'Colaborador')"
+              class="qr-img"
+              style="width: 100%; height: 100%; object-fit: contain; padding: 6px;"
+              (error)="onErrorQrColaborador($event)"
+            />
+            <span
+              *ngIf="!qrColaboradorSrc"
+              style="font-size: 11px; color: #64748b; text-align: center; padding: 8px;"
             >
-              Limpiar firma
-            </button>
+              Sin QR
+            </span>
           </div>
-          <span class="sv-sig-caption">Firma del colaborador</span>
+          <span class="sv-sig-caption" style="margin-top: 8px;">Firma del colaborador</span>
 
           <input
             type="text"
@@ -355,37 +342,24 @@
           <span class="sv-sig-caption">Nombre colaborador</span>
         </div>
 
-        <div class="sv-sig-block">
-          <div style="width: 100%; border: 1.5px solid #0f294a; border-radius: 8px; background: #fff; overflow: hidden;">
-            <canvas
-              #firmaJefeCanvas
-              style="width: 100%; height: 95px; display: block; cursor: crosshair; touch-action: none;"
-              (mousedown)="iniciarTrazoJefe($event)"
-              (mousemove)="dibujarTrazoJefe($event)"
-              (mouseup)="finalizarTrazoJefe()"
-              (mouseleave)="finalizarTrazoJefe()"
-              (touchstart)="iniciarTrazoJefe($event)"
-              (touchmove)="dibujarTrazoJefe($event)"
-              (touchend)="finalizarTrazoJefe()"
-            ></canvas>
-          </div>
-          <img
-            *ngIf="firmaJefeInmediato"
-            [src]="firmaJefeInmediato"
-            alt="Firma del jefe inmediato"
-            class="firma-img"
-            style="max-height: 70px; margin-top: 8px; object-fit: contain;"
-          />
-          <div style="margin-top: 6px; display: flex; justify-content: flex-end; width: 100%;">
-            <button
-              type="button"
-              (click)="limpiarFirmaJefe()"
-              style="font-size: 12px; padding: 4px 10px; border: 1px solid #cbd5e1; border-radius: 6px; background: #f8fafc; color: #0f294a; cursor: pointer;"
+        <div class="sv-sig-block" style="display: flex; flex-direction: column; align-items: center;">
+          <div style="width: 120px; height: 120px; border: 1.5px solid #0f294a; border-radius: 8px; background: #fff; display: flex; align-items: center; justify-content: center; overflow: hidden;">
+            <img
+              *ngIf="qrJefeSrc"
+              [src]="qrJefeSrc"
+              [alt]="'QR Firma ' + (nombreJefeInmediato || 'Jefe Inmediato')"
+              class="qr-img"
+              style="width: 100%; height: 100%; object-fit: contain; padding: 6px;"
+              (error)="onErrorQrJefe($event)"
+            />
+            <span
+              *ngIf="!qrJefeSrc"
+              style="font-size: 11px; color: #64748b; text-align: center; padding: 8px;"
             >
-              Limpiar firma
-            </button>
+              Sin QR
+            </span>
           </div>
-          <span class="sv-sig-caption">Vo. Bo. Jefe inmediato</span>
+          <span class="sv-sig-caption" style="margin-top: 8px;">Vo. Bo. Jefe inmediato</span>
 
           <input
             type="text"
@@ -395,33 +369,6 @@
             readonly
           />
           <span class="sv-sig-caption">Nombre de jefe inmediato</span>
-        </div>
-      </div>
-
-      <!-- Dos cuadros de Código QR (Colaborador y Jefe Inmediato) -->
-      <div class="sv-signatures-grid" style="margin-top: 18px;">
-        <div class="sv-sig-block" style="display: flex; flex-direction: column; align-items: center;">
-          <div style="width: 120px; height: 120px; border: 1.5px solid #0f294a; border-radius: 8px; background: #fff; display: flex; align-items: center; justify-content: center; overflow: hidden;">
-            <img
-              [src]="qrColaboradorSrc || '/qr.png'"
-              alt="Código QR Colaborador"
-              class="qr-img"
-              style="width: 100%; height: 100%; object-fit: contain; padding: 6px;"
-            />
-          </div>
-          <span class="sv-sig-caption" style="margin-top: 6px;">QR Colaborador</span>
-        </div>
-
-        <div class="sv-sig-block" style="display: flex; flex-direction: column; align-items: center;">
-          <div style="width: 120px; height: 120px; border: 1.5px solid #0f294a; border-radius: 8px; background: #fff; display: flex; align-items: center; justify-content: center; overflow: hidden;">
-            <img
-              [src]="qrJefeSrc || '/qr.png'"
-              alt="Código QR Jefe Inmediato"
-              class="qr-img"
-              style="width: 100%; height: 100%; object-fit: contain; padding: 6px;"
-            />
-          </div>
-          <span class="sv-sig-caption" style="margin-top: 6px;">QR Vo. Bo. Jefe inmediato</span>
         </div>
       </div>
 

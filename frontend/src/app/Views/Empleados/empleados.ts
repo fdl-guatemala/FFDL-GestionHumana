@@ -1,8 +1,13 @@
 import { Component, OnInit, computed, inject, signal } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { HttpClient } from '@angular/common/http';
-import { ActivatedRoute, RouterLink } from '@angular/router';
+import { ActivatedRoute, Router, RouterLink } from '@angular/router';
+import * as XLSX from 'xlsx';
 import { AuthService } from '../../core/services/auth.services';
+import {
+  ColaboradorVacacionesFila,
+  mapearFilaVacacionesHoy,
+} from '../Empleados/impoertar-vacaciones.mapper';
 
 export interface MovimientoVacacion {
   no: number;
@@ -21,6 +26,7 @@ export interface PeriodoVacacionExpediente {
   total_dias_gozados: number;
   finiquito_vacaciones: string;
   movimientos?: MovimientoVacacion[];
+  finiquito_documento?: FiniquitoGenerado | null;
 }
 
 export interface ExpedienteEmpleado {
@@ -81,23 +87,30 @@ interface EmpleadoListadoItem {
   standalone: true,
   imports: [CommonModule, RouterLink],
   templateUrl: './empleados.html',
-  styleUrl: './empleados.css'
+  styleUrl: './empleados.css',
 })
 export class EmpleadosComponent implements OnInit {
   private readonly http = inject(HttpClient);
   private readonly authService = inject(AuthService);
   private readonly route = inject(ActivatedRoute);
+  private readonly router = inject(Router);
 
   private readonly apiUrl = 'http://localhost:3000/api';
+  private readonly diasPorPeriodo = 15;
   private readonly diasVacacionesRequeridos = 15;
   readonly usuario = this.authService.usuarioActual;
 
   readonly expediente = signal<ExpedienteEmpleado | null>(null);
   readonly cargando = signal<boolean>(false);
   readonly errorMensaje = signal<string>('');
+  readonly advertenciaLimitePeriodo = signal<string>('');
   readonly periodoActivoIndex = signal<number>(0);
   readonly generandoFiniquito = signal<boolean>(false);
   readonly finiquitoGenerado = signal<FiniquitoGenerado | null>(null);
+
+  readonly vistaPreviaExcel = signal<ColaboradorVacacionesFila[]>([]);
+  readonly importandoExcel = signal<boolean>(false);
+  readonly mensajeImportacion = signal<string>('');
 
   private codigoConsultadoActual = '';
   private contadorFiniquitosPorEmpleado = new Map<string, number>();
@@ -106,37 +119,42 @@ export class EmpleadosComponent implements OnInit {
     const exp = this.expediente();
     if (!exp || !exp.periodos || exp.periodos.length === 0) return null;
     const idx = this.periodoActivoIndex();
-    return exp.periodos[idx] ?? exp.periodos[0];
+    return exp.periodos[idx] ?? exp.periodos[exp.periodos.length - 1];
+  });
+
+  readonly periodoVigente = computed<PeriodoVacacionExpediente | null>(() => {
+    const exp = this.expediente();
+    if (!exp?.periodos?.length) return null;
+    const vigente = exp.periodos.find((p) => this.esPeriodoVigente(p));
+    return vigente ?? exp.periodos[exp.periodos.length - 1];
+  });
+
+  readonly diasDisponiblesPeriodoActual = computed<number>(() => {
+    const periodo = this.periodoSeleccionado() ?? this.periodoVigente();
+    if (!periodo) return 0;
+    const disp = Number(periodo.dias_disponibles);
+    return Number.isFinite(disp) ? disp : this.diasPorPeriodo;
   });
 
   readonly totalDiasDisponiblesGeneral = computed<number>(() => {
-    const exp = this.expediente();
-    if (!exp?.periodos?.length) return 0;
-    return exp.periodos.reduce((acc, p) => acc + (Number(p.dias_disponibles) || 0), 0);
+    return this.diasDisponiblesPeriodoActual();
   });
 
   readonly totalDiasGozadosGeneral = computed<number>(() => {
-    const exp = this.expediente();
-    if (!exp?.periodos?.length) return 0;
-    return exp.periodos.reduce((acc, p) => acc + (Number(p.total_dias_gozados) || 0), 0);
+    const periodo = this.periodoSeleccionado();
+    return Number(periodo?.total_dias_gozados) || 0;
   });
 
   readonly diasAcumuladosEfectivos = computed<number>(() => {
     const periodo = this.periodoSeleccionado();
     const gozadosPeriodo = Number(periodo?.total_dias_gozados ?? 0);
     const disponiblesPeriodo = Number(periodo?.dias_disponibles ?? 0);
-    const gozadosGeneral = this.totalDiasGozadosGeneral();
-    const disponiblesGeneral = this.totalDiasDisponiblesGeneral();
-
-    return Math.max(
-      gozadosPeriodo,
-      disponiblesPeriodo,
-      gozadosGeneral,
-      disponiblesGeneral
-    );
+    return Math.max(gozadosPeriodo, disponiblesPeriodo);
   });
 
   readonly puedeGenerarFiniquito = computed<boolean>(() => {
+    const periodo = this.periodoSeleccionado();
+    if (!periodo) return false;
     return this.diasAcumuladosEfectivos() >= this.diasVacacionesRequeridos;
   });
 
@@ -152,7 +170,6 @@ export class EmpleadosComponent implements OnInit {
     });
   }
 
-  /** Convierte fechas ISO ('2026-02-09T06:00:00.000Z', '2026-02-09') o Date a 'dd/mm/aaaa' en UTC */
   formatearFechaDDMMAAAA(fecha?: string | Date | null): string {
     if (!fecha || fecha === '—') return '—';
 
@@ -192,54 +209,203 @@ export class EmpleadosComponent implements OnInit {
     return this.formatearFechaDDMMAAAA(fecha);
   }
 
+  esPeriodoVigente(periodo?: PeriodoVacacionExpediente | null): boolean {
+    if (!periodo) return false;
+    const inicio = this.extraerPartesFechaDDMMAAAA(periodo.periodo_inicio)?.dateUtc;
+    const fin = this.extraerPartesFechaDDMMAAAA(periodo.periodo_fin)?.dateUtc;
+    if (!inicio || !fin) return false;
+
+    const ahora = new Date();
+    const hoyUtc = new Date(
+      Date.UTC(ahora.getUTCFullYear(), ahora.getUTCMonth(), ahora.getUTCDate())
+    );
+    return hoyUtc >= inicio && hoyUtc < fin;
+  }
+
+  esPeriodoFuturo(periodo?: PeriodoVacacionExpediente | null): boolean {
+    if (!periodo) return false;
+    const inicio = this.extraerPartesFechaDDMMAAAA(periodo.periodo_inicio)?.dateUtc;
+    if (!inicio) return false;
+
+    const ahora = new Date();
+    const hoyUtc = new Date(
+      Date.UTC(ahora.getUTCFullYear(), ahora.getUTCMonth(), ahora.getUTCDate())
+    );
+    return hoyUtc < inicio;
+  }
+
+  diasGozadosEnPeriodo(periodo?: PeriodoVacacionExpediente | null): number {
+    if (!periodo) return 0;
+    const gozados = Number(periodo.total_dias_gozados ?? 0);
+    if (gozados > 0) return gozados;
+
+    const disponibles = Number(periodo.dias_disponibles ?? this.diasPorPeriodo);
+    const consumidos = this.diasPorPeriodo - disponibles;
+    return consumidos > 0 ? consumidos : 0;
+  }
+
+  periodoYaCumplio15Dias(periodo?: PeriodoVacacionExpediente | null): boolean {
+    if (!periodo) return false;
+    const gozados = Number(periodo.total_dias_gozados ?? 0);
+    const disponibles = Number(periodo.dias_disponibles ?? this.diasPorPeriodo);
+    return gozados >= this.diasVacacionesRequeridos || disponibles <= 0;
+  }
+
+  obtenerMensajeLimitePeriodo(
+    periodo?: PeriodoVacacionExpediente | null,
+    index = 0
+  ): string {
+    const etiqueta = this.obtenerEtiquetaPeriodo(periodo, index);
+    return `Ya completaste tus ${this.diasPorPeriodo} días de vacaciones del período ${etiqueta.inicio} al ${etiqueta.fin}. Debes esperar a que se genere el siguiente período para solicitar más vacaciones.`;
+  }
+
+  solicitarVacacionesConControl(): void {
+    const idx = this.periodoActivoIndex();
+    const periodo = this.periodoSeleccionado() ?? this.periodoVigente();
+
+    if (this.periodoYaCumplio15Dias(periodo)) {
+      this.advertenciaLimitePeriodo.set(
+        this.obtenerMensajeLimitePeriodo(periodo, idx)
+      );
+      return;
+    }
+
+    this.advertenciaLimitePeriodo.set('');
+    this.router.navigate(['/solicitarvacaciones']);
+  }
+
+  tieneFiniquitoGenerado(periodo?: PeriodoVacacionExpediente | null): boolean {
+    if (!periodo) return false;
+    if (periodo.finiquito_documento) return true;
+    const estado = String(periodo.finiquito_vacaciones ?? '').trim().toLowerCase();
+    return estado !== '' && estado !== 'pendiente';
+  }
+
+  obtenerEstadoFiniquito(periodo?: PeriodoVacacionExpediente | null): string {
+    if (!periodo) return 'Pendiente';
+    if (this.tieneFiniquitoGenerado(periodo)) {
+      const estadoRaw = String(periodo.finiquito_vacaciones ?? '').trim();
+      return !estadoRaw || estadoRaw.toLowerCase() === 'pendiente'
+        ? 'Generado'
+        : estadoRaw;
+    }
+    return 'Pendiente';
+  }
+
+  private indicePeriodoInicial(periodos: PeriodoVacacionExpediente[]): number {
+    if (!periodos.length) return 0;
+    const idxVigente = periodos.findIndex((p) => this.esPeriodoVigente(p));
+    return idxVigente >= 0 ? idxVigente : periodos.length - 1;
+  }
+
+  private construirRangoAnualPorIngreso(
+    fechaIngresoStr: string | undefined | null,
+    anioInicio: number
+  ): { inicio: string; fin: string } {
+    const partesIngreso = this.extraerPartesFechaDDMMAAAA(fechaIngresoStr) ?? {
+      dia: 9,
+      mes: 2,
+      anio: 2026,
+      dateUtc: new Date(Date.UTC(2026, 1, 9)),
+    };
+
+    const inicio = this.formatearConAnio(
+      partesIngreso.dia,
+      partesIngreso.mes,
+      anioInicio
+    );
+    const fin = this.formatearConAnio(
+      partesIngreso.dia,
+      partesIngreso.mes,
+      anioInicio + 1
+    );
+
+    return { inicio, fin };
+  }
+
+  iniciarSiguientePeriodo(): void {
+    const expActual = this.expediente();
+    if (!expActual) return;
+
+    this.advertenciaLimitePeriodo.set('');
+    this.finiquitoGenerado.set(null);
+
+    const periodosActuales = [...(expActual.periodos ?? [])];
+    const ultimo = periodosActuales[periodosActuales.length - 1];
+
+    const partesFinUltimo =
+      this.extraerPartesFechaDDMMAAAA(ultimo?.periodo_fin) ??
+      this.extraerPartesFechaDDMMAAAA(expActual.ingreso);
+
+    if (!partesFinUltimo) return;
+
+    const { inicio, fin } = this.construirRangoAnualPorIngreso(
+      expActual.ingreso,
+      partesFinUltimo.anio
+    );
+
+    const idxExistente = periodosActuales.findIndex(
+      (p) => p.periodo_inicio === inicio && p.periodo_fin === fin
+    );
+
+    if (idxExistente >= 0) {
+      this.periodoActivoIndex.set(idxExistente);
+      return;
+    }
+
+    const nuevoPeriodo: PeriodoVacacionExpediente = {
+      id: `periodo-${Date.now()}`,
+      periodo_inicio: inicio,
+      periodo_fin: fin,
+      dias_disponibles: this.diasPorPeriodo,
+      total_dias_gozados: 0,
+      finiquito_vacaciones: 'Pendiente',
+      movimientos: [],
+      finiquito_documento: null,
+    };
+
+    const nuevosPeriodos = [...periodosActuales, nuevoPeriodo];
+    this.expediente.set({
+      ...expActual,
+      periodos: nuevosPeriodos,
+    });
+    this.periodoActivoIndex.set(nuevosPeriodos.length - 1);
+  }
+
   obtenerEtiquetaPeriodo(
     periodo?: PeriodoVacacionExpediente | null,
     index = 0
   ): { inicio: string; fin: string; texto: string } {
     const exp = this.expediente();
-    const movs = Array.isArray(periodo?.movimientos) ? periodo!.movimientos! : [];
-    const ultimoMov = movs.length > 0 ? movs[movs.length - 1] : null;
-
-    const basePartes =
-      this.extraerPartesFechaDDMMAAAA(periodo?.periodo_inicio) ??
-      this.extraerPartesFechaDDMMAAAA(ultimoMov?.fecha) ??
-      this.extraerPartesFechaDDMMAAAA(exp?.ingreso) ?? {
-        dia: 14,
-        mes: 12,
-        anio: 2026,
-        dateUtc: new Date(Date.UTC(2026, 11, 14)),
-      };
-
     const inicioFmt = this.formatearFechaDDMMAAAA(periodo?.periodo_inicio);
     const finFmt = this.formatearFechaDDMMAAAA(periodo?.periodo_fin);
 
-    const anioInicio =
-      this.extraerPartesFechaDDMMAAAA(periodo?.periodo_inicio)?.anio ??
-      basePartes.anio + Math.max(0, index);
-    const anioFin =
-      this.extraerPartesFechaDDMMAAAA(periodo?.periodo_fin)?.anio ??
-      anioInicio + 1;
+    if (inicioFmt !== '—' && finFmt !== '—') {
+      return {
+        inicio: inicioFmt,
+        fin: finFmt,
+        texto: `Periodo ${inicioFmt} al ${finFmt}`,
+      };
+    }
 
-    const inicio =
-      inicioFmt !== '—'
-        ? inicioFmt
-        : this.formatearConAnio(basePartes.dia, basePartes.mes, anioInicio);
-    const fin =
-      finFmt !== '—'
-        ? finFmt
-        : this.formatearConAnio(basePartes.dia, basePartes.mes, anioFin);
+    const partesIngreso = this.extraerPartesFechaDDMMAAAA(exp?.ingreso) ?? {
+      dia: 9,
+      mes: 2,
+      anio: 2026,
+      dateUtc: new Date(Date.UTC(2026, 1, 9)),
+    };
+
+    const anioInicio = partesIngreso.anio + Math.max(0, index);
+    const { inicio, fin } = this.construirRangoAnualPorIngreso(
+      exp?.ingreso,
+      anioInicio
+    );
 
     return {
       inicio,
       fin,
       texto: `Periodo ${inicio} al ${fin}`,
     };
-  }
-
-  obtenerEstadoFiniquito(periodo?: PeriodoVacacionExpediente | null): string {
-    const estadoRaw = String(periodo?.finiquito_vacaciones ?? '').trim();
-    if (!estadoRaw) return 'Pendiente';
-    return estadoRaw;
   }
 
   private extraerPartesFechaDDMMAAAA(fecha?: string | Date | null): {
@@ -282,47 +448,28 @@ export class EmpleadosComponent implements OnInit {
     finiquitoActual?: FiniquitoGenerado | null,
     numeroFiniquito = 1
   ): { fechaInicio: string; fechaFin: string } {
-    const movs = Array.isArray(periodo?.movimientos) ? periodo!.movimientos! : [];
-    const primerMov = movs.length > 0 ? movs[0] : null;
-    const ultimoMov = movs.length > 0 ? movs[movs.length - 1] : null;
+    const inicioPeriodoFmt = this.formatearFechaDDMMAAAA(periodo?.periodo_inicio);
+    const finPeriodoFmt = this.formatearFechaDDMMAAAA(periodo?.periodo_fin);
+
+    if (inicioPeriodoFmt !== '—' && finPeriodoFmt !== '—') {
+      return {
+        fechaInicio: inicioPeriodoFmt,
+        fechaFin: finPeriodoFmt,
+      };
+    }
 
     const baseInicioVac =
       this.extraerPartesFechaDDMMAAAA(finiquitoActual?.fecha_solicitud_inicio) ??
       this.extraerPartesFechaDDMMAAAA(finiquitoActual?.fecha_inicio) ??
-      this.extraerPartesFechaDDMMAAAA(primerMov?.fecha) ??
-      this.extraerPartesFechaDDMMAAAA(ultimoMov?.fecha) ??
-      this.extraerPartesFechaDDMMAAAA(periodo?.periodo_inicio) ??
       this.extraerPartesFechaDDMMAAAA(exp.ingreso) ?? {
-        dia: 14,
-        mes: 12,
+        dia: 9,
+        mes: 2,
         anio: 2026,
-        dateUtc: new Date(Date.UTC(2026, 11, 14)),
-      };
-
-    const diasTomadosMov = movs.reduce((acc, m) => {
-      const n = Number(m.tiempo_vacaciones ?? 0);
-      return acc + (Number.isFinite(n) && n > 0 ? n : 0);
-    }, 0);
-
-    const diasPeriodo = Number(periodo?.total_dias_gozados ?? 0);
-    const diasASumar = Math.max(
-      this.diasVacacionesRequeridos,
-      diasTomadosMov || diasPeriodo || this.diasVacacionesRequeridos
-    );
-
-    const fechaFin15Utc = new Date(
-      baseInicioVac.dateUtc.getTime() + (diasASumar - 1) * 86400000
-    );
-    const partesTermino =
-      this.extraerPartesFechaDDMMAAAA(finiquitoActual?.fecha_fin_15_dias) ?? {
-        dia: fechaFin15Utc.getUTCDate(),
-        mes: fechaFin15Utc.getUTCMonth() + 1,
-        anio: fechaFin15Utc.getUTCFullYear(),
-        dateUtc: fechaFin15Utc,
+        dateUtc: new Date(Date.UTC(2026, 1, 9)),
       };
 
     const paso = Math.max(0, numeroFiniquito - 1);
-    const anioInicio = partesTermino.anio + paso;
+    const anioInicio = baseInicioVac.anio + paso;
     const anioFin = anioInicio + 1;
 
     return {
@@ -332,16 +479,17 @@ export class EmpleadosComponent implements OnInit {
         anioInicio
       ),
       fechaFin: this.formatearConAnio(
-        partesTermino.dia,
-        partesTermino.mes,
+        baseInicioVac.dia,
+        baseInicioVac.mes,
         anioFin
       ),
     };
   }
 
-  private marcarPeriodoComoArchivado(
+  private marcarPeriodoComoGenerado(
     fechaInicio: string,
-    fechaFin: string
+    fechaFin: string,
+    documentoFiniquito: FiniquitoGenerado
   ): void {
     const expActual = this.expediente();
     if (!expActual) return;
@@ -357,7 +505,8 @@ export class EmpleadosComponent implements OnInit {
         ...p,
         periodo_inicio: inicioActual,
         periodo_fin: finActual,
-        finiquito_vacaciones: 'Archivado',
+        finiquito_vacaciones: 'Generado',
+        finiquito_documento: documentoFiniquito,
       };
     });
 
@@ -365,10 +514,11 @@ export class EmpleadosComponent implements OnInit {
       periodosActualizados.push({
         periodo_inicio: fechaInicio,
         periodo_fin: fechaFin,
-        dias_disponibles: this.totalDiasDisponiblesGeneral(),
+        dias_disponibles: this.diasPorPeriodo,
         total_dias_gozados: this.totalDiasGozadosGeneral(),
-        finiquito_vacaciones: 'Archivado',
+        finiquito_vacaciones: 'Generado',
         movimientos: [],
+        finiquito_documento: documentoFiniquito,
       });
     }
 
@@ -378,20 +528,111 @@ export class EmpleadosComponent implements OnInit {
     });
   }
 
-  private normalizarPeriodos(periodos?: PeriodoVacacionExpediente[]): PeriodoVacacionExpediente[] {
+  generarFiniquito(exp: ExpedienteEmpleado): void {
+    if (!this.puedeGenerarFiniquito() || this.generandoFiniquito()) return;
+
+    this.generandoFiniquito.set(true);
+    const periodo = this.periodoSeleccionado();
+    const numeroFiniquito = this.obtenerSiguienteNumeroFiniquito(exp);
+    const { fechaInicio, fechaFin } = this.resolverRangoPorTermino15Dias(
+      exp,
+      periodo,
+      this.finiquitoGenerado(),
+      numeroFiniquito
+    );
+
+    const diasCumplidos = Math.max(
+      this.diasVacacionesRequeridos,
+      this.diasAcumuladosEfectivos()
+    );
+
+    const documento: FiniquitoGenerado = {
+      empleado_id: Number(exp.empleado_id ?? 0),
+      codigo_empleado: String(exp.codigo_empleado ?? ''),
+      nombre_completo: exp.nombre,
+      puesto: exp.puesto,
+      jefe_inmediato: 'Gestión Humana',
+      lugar: exp.sucursal || 'Oficinas Centrales',
+      fecha_ingreso: exp.ingreso || fechaInicio,
+      fecha_egreso: exp.egreso && exp.egreso !== '—' ? exp.egreso : null,
+      periodo_inicio: fechaInicio,
+      periodo_fin: fechaFin,
+      estado: 'Generado',
+      dias_vacaciones_disponibles: diasCumplidos,
+      dias_vacaciones_requeridos: this.diasVacacionesRequeridos,
+      dias_descontados: diasCumplidos,
+      fecha_generacion: this.formatearFechaLargaEspanol(new Date()),
+      concepto: `Finiquito de vacaciones período ${fechaInicio} al ${fechaFin}`,
+    };
+
+    this.finiquitoGenerado.set(documento);
+    this.marcarPeriodoComoGenerado(fechaInicio, fechaFin, documento);
+    this.generandoFiniquito.set(false);
+  }
+
+  cerrarFiniquito(): void {
+    this.finiquitoGenerado.set(null);
+  }
+
+  private normalizarPeriodos(
+    periodos?: PeriodoVacacionExpediente[],
+    fechaIngreso?: string
+  ): PeriodoVacacionExpediente[] {
     if (!Array.isArray(periodos)) return [];
-    return periodos.map((p) => ({
-      ...p,
-      periodo_inicio: this.formatearFechaDDMMAAAA(p.periodo_inicio),
-      periodo_fin: this.formatearFechaDDMMAAAA(p.periodo_fin),
-      finiquito_vacaciones: p.finiquito_vacaciones || 'Pendiente',
-      movimientos: Array.isArray(p.movimientos)
-        ? p.movimientos.map((m) => ({
-            ...m,
-            fecha: this.formatearFechaDDMMAAAA(m.fecha),
-          }))
-        : [],
-    }));
+    const partesIngreso = this.extraerPartesFechaDDMMAAAA(fechaIngreso);
+
+    return periodos.map((p: any, idx: number) => {
+      const inicioRaw = this.formatearFechaDDMMAAAA(
+        p.periodo_inicio ?? p.fecha_inicio_periodo
+      );
+      const finRaw = this.formatearFechaDDMMAAAA(
+        p.periodo_fin ?? p.fecha_fin_periodo
+      );
+
+      let inicioFinal = inicioRaw;
+      let finFinal = finRaw;
+
+      if (partesIngreso) {
+        const partesInicio = this.extraerPartesFechaDDMMAAAA(inicioRaw);
+        const anioBase = partesInicio?.anio ?? partesIngreso.anio + idx;
+        const rangoCorrecto = this.construirRangoAnualPorIngreso(
+          fechaIngreso,
+          anioBase
+        );
+        inicioFinal = rangoCorrecto.inicio;
+        finFinal = rangoCorrecto.fin;
+      }
+
+      const dispNum = Number(p.dias_disponibles);
+      const diasDisponiblesPeriodo = Number.isFinite(dispNum)
+        ? dispNum
+        : this.diasPorPeriodo;
+
+      const estadoRaw = String(
+        p.finiquito_vacaciones || p.estado_finiquito || 'Pendiente'
+      ).trim();
+
+      const docPeriodo = p.finiquito_documento ?? null;
+      const estadoFinal =
+        docPeriodo && estadoRaw.toLowerCase() === 'pendiente'
+          ? 'Generado'
+          : estadoRaw || 'Pendiente';
+
+      return {
+        ...p,
+        periodo_inicio: inicioFinal,
+        periodo_fin: finFinal,
+        dias_disponibles: diasDisponiblesPeriodo,
+        finiquito_vacaciones: estadoFinal,
+        finiquito_documento: docPeriodo,
+        movimientos: Array.isArray(p.movimientos)
+          ? p.movimientos.map((m: any) => ({
+              ...m,
+              fecha: this.formatearFechaDDMMAAAA(m.fecha),
+            }))
+          : [],
+      };
+    });
   }
 
   private mapearEmpleadoAExpediente(
@@ -399,7 +640,9 @@ export class EmpleadosComponent implements OnInit {
     base?: Partial<ExpedienteEmpleado>
   ): ExpedienteEmpleado {
     const empleadoId = emp.empleado_id ?? emp.id ?? base?.empleado_id;
-    const codigoEmp = String(emp.codigo_empleado ?? base?.codigo_empleado ?? '').trim();
+    const codigoEmp = String(
+      emp.codigo_empleado ?? base?.codigo_empleado ?? ''
+    ).trim();
     const nombre =
       emp.nombre_completo ||
       emp.nombre ||
@@ -410,6 +653,7 @@ export class EmpleadosComponent implements OnInit {
 
     const ingresoRaw = emp.fecha_ingreso || emp.ingreso || base?.ingreso || '—';
     const egresoRaw = emp.fecha_egreso ?? emp.egreso ?? base?.egreso ?? '—';
+    const ingresoFormateado = this.formatearFechaDDMMAAAA(ingresoRaw);
 
     return {
       empleado_id: empleadoId,
@@ -417,10 +661,11 @@ export class EmpleadosComponent implements OnInit {
       nombre,
       puesto: emp.puesto || emp.cargo || base?.puesto || 'Cargo no asignado',
       sucursal: emp.lugar || emp.sucursal || base?.sucursal || 'Sede no asignada',
-      ingreso: this.formatearFechaDDMMAAAA(ingresoRaw),
+      ingreso: ingresoFormateado,
       egreso: egresoRaw ? this.formatearFechaDDMMAAAA(egresoRaw) : '—',
       periodos: this.normalizarPeriodos(
-        Array.isArray(emp.periodos) ? emp.periodos : (base?.periodos ?? [])
+        Array.isArray(emp.periodos) ? emp.periodos : (base?.periodos ?? []),
+        ingresoFormateado
       ),
     };
   }
@@ -434,6 +679,7 @@ export class EmpleadosComponent implements OnInit {
 
     this.cargando.set(true);
     this.errorMensaje.set('');
+    this.advertenciaLimitePeriodo.set('');
 
     const fallbackPorCodigo: ExpedienteEmpleado = {
       codigo_empleado: codigoLimpio,
@@ -446,9 +692,10 @@ export class EmpleadosComponent implements OnInit {
     };
 
     this.http
-      .get<EmpleadoListadoItem[] | { data?: EmpleadoListadoItem[]; empleados?: EmpleadoListadoItem[] }>(
-        `${this.apiUrl}/empleados`
-      )
+      .get<
+        | EmpleadoListadoItem[]
+        | { data?: EmpleadoListadoItem[]; empleados?: EmpleadoListadoItem[] }
+      >(`${this.apiUrl}/empleados`)
       .subscribe({
         next: (res) => {
           const lista = Array.isArray(res)
@@ -461,18 +708,26 @@ export class EmpleadosComponent implements OnInit {
 
           const codigoNorm = codigoLimpio.toLowerCase();
           const encontrado = lista.find(
-            (item) => String(item.codigo_empleado ?? '').trim().toLowerCase() === codigoNorm
+            (item) =>
+              String(item.codigo_empleado ?? '')
+                .trim()
+                .toLowerCase() === codigoNorm
           );
 
           if (!encontrado) {
             this.expediente.set(fallbackPorCodigo);
             this.periodoActivoIndex.set(0);
             this.cargando.set(false);
-            this.errorMensaje.set(`No se encontró ningún empleado con el código "${codigoLimpio}".`);
+            this.errorMensaje.set(
+              `No se encontró ningún empleado con el código "${codigoLimpio}".`
+            );
             return;
           }
 
-          const baseExp = this.mapearEmpleadoAExpediente(encontrado, fallbackPorCodigo);
+          const baseExp = this.mapearEmpleadoAExpediente(
+            encontrado,
+            fallbackPorCodigo
+          );
           const empId = encontrado.empleado_id ?? encontrado.id ?? '';
           const codEmp = encontrado.codigo_empleado ?? codigoLimpio;
           const query = `?empleado_id=${encodeURIComponent(String(empId))}&codigo_empleado=${encodeURIComponent(String(codEmp))}`;
@@ -487,31 +742,44 @@ export class EmpleadosComponent implements OnInit {
                   (expRes as { data?: ExpedienteEmpleado })?.data ??
                   (expRes as ExpedienteEmpleado);
 
-                const ingresoFinal = detalle?.ingreso || baseExp.ingreso;
+                const ingresoFinal = this.formatearFechaDDMMAAAA(
+                  detalle?.ingreso || baseExp.ingreso
+                );
                 const egresoFinal = detalle?.egreso ?? baseExp.egreso;
+                const periodosNormalizados = this.normalizarPeriodos(
+                  Array.isArray(detalle?.periodos)
+                    ? detalle.periodos
+                    : baseExp.periodos,
+                  ingresoFinal
+                );
 
                 this.expediente.set({
                   ...baseExp,
                   ...(detalle && typeof detalle === 'object' ? detalle : {}),
                   empleado_id: detalle?.empleado_id ?? baseExp.empleado_id,
-                  codigo_empleado: detalle?.codigo_empleado ?? baseExp.codigo_empleado,
+                  codigo_empleado:
+                    detalle?.codigo_empleado ?? baseExp.codigo_empleado,
                   nombre: detalle?.nombre || baseExp.nombre,
                   puesto: detalle?.puesto || baseExp.puesto,
                   sucursal: detalle?.sucursal || baseExp.sucursal,
-                  ingreso: this.formatearFechaDDMMAAAA(ingresoFinal),
+                  ingreso: ingresoFinal,
                   egreso: egresoFinal ? this.formatearFechaDDMMAAAA(egresoFinal) : '—',
-                  periodos: this.normalizarPeriodos(
-                    Array.isArray(detalle?.periodos)
-                      ? detalle.periodos
-                      : baseExp.periodos
-                  ),
+                  periodos: periodosNormalizados,
                 });
-                this.periodoActivoIndex.set(0);
+                const idxInicial = this.indicePeriodoInicial(periodosNormalizados);
+                this.periodoActivoIndex.set(idxInicial);
+                const perInicial = periodosNormalizados[idxInicial] ?? null;
+                this.finiquitoGenerado.set(
+                  this.tieneFiniquitoGenerado(perInicial)
+                    ? (perInicial?.finiquito_documento ?? null)
+                    : null
+                );
                 this.cargando.set(false);
               },
               error: () => {
                 this.expediente.set(baseExp);
-                this.periodoActivoIndex.set(0);
+                const idxInicial = this.indicePeriodoInicial(baseExp.periodos);
+                this.periodoActivoIndex.set(idxInicial);
                 this.cargando.set(false);
               },
             });
@@ -530,6 +798,7 @@ export class EmpleadosComponent implements OnInit {
   cargarMiExpediente(): void {
     this.cargando.set(true);
     this.errorMensaje.set('');
+    this.advertenciaLimitePeriodo.set('');
 
     const u = this.usuario();
 
@@ -541,7 +810,7 @@ export class EmpleadosComponent implements OnInit {
       sucursal: u?.lugar || 'Sede no asignada',
       ingreso: '—',
       egreso: '—',
-      periodos: []
+      periodos: [],
     };
 
     const identificador = u?.empleado_id ?? u?.codigo_empleado ?? '';
@@ -555,21 +824,34 @@ export class EmpleadosComponent implements OnInit {
       )
       .subscribe({
         next: (res) => {
-          const data = (res as { data?: ExpedienteEmpleado })?.data ?? (res as ExpedienteEmpleado);
+          const data =
+            (res as { data?: ExpedienteEmpleado })?.data ??
+            (res as ExpedienteEmpleado);
           if (data && data.nombre) {
-            const ingresoFinal = data.ingreso || fallbackExpediente.ingreso;
+            const ingresoFinal = this.formatearFechaDDMMAAAA(
+              data.ingreso || fallbackExpediente.ingreso
+            );
             const egresoFinal = data.egreso ?? fallbackExpediente.egreso;
+            const periodosNormalizados = this.normalizarPeriodos(
+              Array.isArray(data.periodos) ? data.periodos : [],
+              ingresoFinal
+            );
 
             this.expediente.set({
               ...fallbackExpediente,
               ...data,
-              ingreso: this.formatearFechaDDMMAAAA(ingresoFinal),
+              ingreso: ingresoFinal,
               egreso: egresoFinal ? this.formatearFechaDDMMAAAA(egresoFinal) : '—',
-              periodos: this.normalizarPeriodos(
-                Array.isArray(data.periodos) ? data.periodos : []
-              )
+              periodos: periodosNormalizados,
             });
-            this.periodoActivoIndex.set(0);
+            const idxInicial = this.indicePeriodoInicial(periodosNormalizados);
+            this.periodoActivoIndex.set(idxInicial);
+            const perInicial = periodosNormalizados[idxInicial] ?? null;
+            this.finiquitoGenerado.set(
+              this.tieneFiniquitoGenerado(perInicial)
+                ? (perInicial?.finiquito_documento ?? null)
+                : null
+            );
           } else {
             this.expediente.set(fallbackExpediente);
           }
@@ -581,19 +863,123 @@ export class EmpleadosComponent implements OnInit {
           this.errorMensaje.set(
             'Se muestran tus datos de sesión; no se pudo obtener el historial completo desde el servidor.'
           );
-        }
+        },
       });
   }
 
   seleccionarPeriodo(index: number): void {
     this.periodoActivoIndex.set(index);
+    this.advertenciaLimitePeriodo.set('');
+    const exp = this.expediente();
+    const per = exp?.periodos?.[index] ?? null;
+    this.finiquitoGenerado.set(
+      this.tieneFiniquitoGenerado(per) ? (per?.finiquito_documento ?? null) : null
+    );
+  }
+
+  onArchivoExcelSeleccionado(event: Event): void {
+    const input = event.target as HTMLInputElement;
+    const archivo = input.files?.[0];
+    if (!archivo) return;
+
+    this.errorMensaje.set('');
+    this.mensajeImportacion.set('');
+
+    const reader = new FileReader();
+    reader.onload = (e: ProgressEvent<FileReader>) => {
+      const resultado = e.target?.result;
+      if (!(resultado instanceof ArrayBuffer)) return;
+
+      const workbook = XLSX.read(new Uint8Array(resultado), {
+        type: 'array',
+        cellDates: true,
+      });
+
+      const hoja =
+        workbook.Sheets['Vacaciones a HOY'] ??
+        workbook.Sheets[workbook.SheetNames[0]];
+
+      if (!hoja) {
+        this.errorMensaje.set(
+          'No se encontró la hoja "Vacaciones a HOY" en el archivo.'
+        );
+        return;
+      }
+
+      const filasRaw = XLSX.utils.sheet_to_json<Record<string, unknown>>(hoja, {
+        range: 1,
+        defval: '',
+      });
+
+      const filasMapeadas: ColaboradorVacacionesFila[] = filasRaw
+        .map((raw): ColaboradorVacacionesFila => mapearFilaVacacionesHoy(raw))
+        .filter(
+          (fila: ColaboradorVacacionesFila) => fila.nombre_completo.length > 0
+        );
+
+      this.vistaPreviaExcel.set(filasMapeadas);
+      input.value = '';
+    };
+
+    reader.readAsArrayBuffer(archivo);
+  }
+
+  limpiarVistaPreviaExcel(): void {
+    this.vistaPreviaExcel.set([]);
+    this.mensajeImportacion.set('');
+  }
+
+  confirmarImportacionExcel(): void {
+    const filas = this.vistaPreviaExcel();
+    if (!filas.length || this.importandoExcel()) return;
+
+    this.importandoExcel.set(true);
+    this.errorMensaje.set('');
+    this.mensajeImportacion.set('');
+
+    this.http
+      .post<{ insertados?: number; actualizados?: number; mensaje?: string }>(
+        `${this.apiUrl}/empleados/importar`,
+        { empleados: filas }
+      )
+      .subscribe({
+        next: (res) => {
+          this.importandoExcel.set(false);
+          this.vistaPreviaExcel.set([]);
+          this.mensajeImportacion.set(
+            res?.mensaje ?? `Se procesaron ${filas.length} registros correctamente.`
+          );
+
+          if (this.codigoConsultadoActual) {
+            this.cargarExpedientePorCodigo(this.codigoConsultadoActual);
+          } else {
+            this.cargarMiExpediente();
+          }
+        },
+        error: () => {
+          this.importandoExcel.set(false);
+          this.errorMensaje.set(
+            'No se pudo enviar la información del Excel al servidor.'
+          );
+        },
+      });
   }
 
   private formatearFechaLargaEspanol(fecha?: Date): string {
     const d = fecha ?? new Date();
     const meses = [
-      'enero', 'febrero', 'marzo', 'abril', 'mayo', 'junio',
-      'julio', 'agosto', 'septiembre', 'octubre', 'noviembre', 'diciembre',
+      'enero',
+      'febrero',
+      'marzo',
+      'abril',
+      'mayo',
+      'junio',
+      'julio',
+      'agosto',
+      'septiembre',
+      'octubre',
+      'noviembre',
+      'diciembre',
     ];
     const dia = String(d.getDate()).padStart(2, '0');
     const mes = meses[d.getMonth()];
@@ -609,37 +995,47 @@ export class EmpleadosComponent implements OnInit {
       .replace(/"/g, '&quot;');
   }
 
-  private descargarDocumentoFiniquito(
+  descargarDocumentoFiniquito(
     exp: ExpedienteEmpleado,
-    diasOtorgados: number,
+    diasOtorgados?: number,
     finiquitoActual?: FiniquitoGenerado | null,
     numeroFiniquito = 1
   ): void {
     const periodo = this.periodoSeleccionado();
+    const docGuardado = finiquitoActual ?? periodo?.finiquito_documento ?? null;
     const { fechaInicio, fechaFin } = this.resolverRangoPorTermino15Dias(
       exp,
       periodo,
-      finiquitoActual,
+      docGuardado,
       numeroFiniquito
     );
 
     const fechaIngresoRaw = this.formatearFechaDDMMAAAA(exp.ingreso);
     const fechaIngreso = fechaIngresoRaw !== '—' ? fechaIngresoRaw : fechaInicio;
-    const fechaFirmaLarga = this.formatearFechaLargaEspanol(new Date());
+    const fechaFirmaLarga =
+      docGuardado?.fecha_generacion ||
+      this.formatearFechaLargaEspanol(new Date());
 
-    const nombreEsc = this.escaparHtml(exp.nombre);
-    const puestoEsc = this.escaparHtml(exp.puesto || 'Colaborador');
-    const ubicacionEsc = this.escaparHtml(exp.sucursal || 'Oficinas Centrales');
-    const ingresoEsc = this.escaparHtml(fechaIngreso);
-    const inicioEsc = this.escaparHtml(fechaInicio);
-    const finEsc = this.escaparHtml(fechaFin);
+    const nombreEsc = this.escaparHtml(docGuardado?.nombre_completo || exp.nombre);
+    const puestoEsc = this.escaparHtml(
+      docGuardado?.puesto || exp.puesto || 'Colaborador'
+    );
+    const ubicacionEsc = this.escaparHtml(
+      docGuardado?.lugar || exp.sucursal || 'Oficinas Centrales'
+    );
+    const ingresoEsc = this.escaparHtml(
+      docGuardado?.fecha_ingreso || fechaIngreso
+    );
+    const inicioEsc = this.escaparHtml(docGuardado?.periodo_inicio || fechaInicio);
+    const finEsc = this.escaparHtml(docGuardado?.periodo_fin || fechaFin);
     const fechaFirmaEsc = this.escaparHtml(fechaFirmaLarga);
+
     const diasCalculados =
       Number(diasOtorgados) > 0
         ? Number(diasOtorgados)
-        : Number(periodo?.total_dias_gozados) > 0
-          ? Number(periodo?.total_dias_gozados)
-          : this.diasVacacionesRequeridos;
+        : Number(docGuardado?.dias_vacaciones_disponibles) > 0
+          ? Number(docGuardado?.dias_vacaciones_disponibles)
+          : this.diasPorPeriodo;
     const diasRedondeados = Number.isInteger(diasCalculados)
       ? String(diasCalculados)
       : diasCalculados.toFixed(2);
@@ -686,125 +1082,24 @@ export class EmpleadosComponent implements OnInit {
   </p>
 
   <p class="legal">
-    Y para usos legales que convengan a Fundación Fondo de Desarrollo Local de Guatemala, extiendo mi más amplio y eficaz finiquito, haciendo constar que son los días de vacaciones a los que tengo derecho en el período indicado, y que las mismas las he disfrutado y me han sido pagadas de acuerdo con la ley, no teniendo ninguna reclamación pendiente que hacer al respecto.
-  </p>
-
-  <p class="legal">
-    Firmo el presente finiquito de vacaciones a mi entera satisfacción el día <strong>${fechaFirmaEsc}</strong>.
+    Y para usos legales que convengan a Fundación Fondo de Desarrollo Local de Guatemala (FFDL), firmo la presente constancia el día <strong>${fechaFirmaEsc}</strong>.
   </p>
 
   <div class="firma">
-    <div>Atentamente,</div>
-    <div class="linea-firma">F. ${nombreEsc}<br/><span style="font-weight:400;">${puestoEsc}</span></div>
+    <div class="linea-firma">${nombreEsc}</div>
+    <div>Firma del colaborador</div>
   </div>
 
-  <div class="lema">En todo amar y servir</div>
+  <div class="lema">Microcrédito para el desarrollo — FFDL de Guatemala</div>
 </body>
 </html>`;
 
-    const blob = new Blob(['\uFEFF' + htmlDoc], {
-      type: 'application/msword;charset=utf-8',
-    });
+    const blob = new Blob([htmlDoc], { type: 'text/html;charset=utf-8' });
     const url = URL.createObjectURL(blob);
-    const hoy = new Date();
-    const fechaNombre = `${String(hoy.getDate()).padStart(2, '0')}-${String(hoy.getMonth() + 1).padStart(2, '0')}-${hoy.getFullYear()}`;
     const enlace = document.createElement('a');
     enlace.href = url;
-    enlace.download = `Finiquito de Vacaciones - ${exp.nombre} - ${fechaNombre}.doc`;
-    document.body.appendChild(enlace);
+    enlace.download = `Finiquito_Vacaciones_${nombreEsc.replace(/\s+/g, '_')}.html`;
     enlace.click();
-    document.body.removeChild(enlace);
-    setTimeout(() => URL.revokeObjectURL(url), 1500);
-  }
-
-  generarFiniquito(exp: ExpedienteEmpleado, descontarDias = false): void {
-    const diasAcumulados = this.diasAcumuladosEfectivos();
-
-    if (!this.puedeGenerarFiniquito()) {
-      this.errorMensaje.set(
-        `Aún no cumples los ${this.diasVacacionesRequeridos} días de vacaciones requeridos (llevas ${diasAcumulados}).`
-      );
-      return;
-    }
-
-    const empleadoId = Number(exp.empleado_id ?? this.usuario()?.empleado_id);
-    const periodo = this.periodoSeleccionado();
-    const numeroFiniquito = this.obtenerSiguienteNumeroFiniquito(exp);
-    const { fechaInicio, fechaFin } = this.resolverRangoPorTermino15Dias(
-      exp,
-      periodo,
-      null,
-      numeroFiniquito
-    );
-
-    this.generandoFiniquito.set(true);
-    this.errorMensaje.set('');
-
-    const finiquitoLocal: FiniquitoGenerado = {
-      empleado_id: Number.isInteger(empleadoId) && empleadoId > 0 ? empleadoId : 0,
-      codigo_empleado: exp.codigo_empleado || '',
-      nombre_completo: exp.nombre,
-      puesto: exp.puesto || 'Cargo no asignado',
-      jefe_inmediato: '',
-      lugar: exp.sucursal || 'Oficinas Centrales',
-      fecha_ingreso: this.formatearFechaDDMMAAAA(exp.ingreso),
-      fecha_egreso: exp.egreso ? this.formatearFechaDDMMAAAA(exp.egreso) : null,
-      periodo_inicio: fechaInicio,
-      periodo_fin: fechaFin,
-      fecha_inicio: fechaInicio,
-      fecha_fin: fechaFin,
-      fecha_solicitud_inicio: fechaInicio,
-      fecha_solicitud_fin: fechaFin,
-      estado: 'Archivado',
-      dias_vacaciones_disponibles: diasAcumulados,
-      dias_vacaciones_requeridos: this.diasVacacionesRequeridos,
-      dias_descontados: descontarDias ? this.diasVacacionesRequeridos : 0,
-      fecha_generacion: this.formatearFechaLargaEspanol(new Date()),
-      concepto: 'Finiquito de vacaciones (15 días)',
-    };
-
-    const finalizarConArchivado = (datosFiniquito: FiniquitoGenerado) => {
-      this.marcarPeriodoComoArchivado(fechaInicio, fechaFin);
-      this.finiquitoGenerado.set({
-        ...datosFiniquito,
-        estado: 'Archivado',
-      });
-      this.descargarDocumentoFiniquito(exp, diasAcumulados, datosFiniquito, numeroFiniquito);
-      this.generandoFiniquito.set(false);
-    };
-
-    if (!Number.isInteger(empleadoId) || empleadoId <= 0) {
-      finalizarConArchivado(finiquitoLocal);
-      return;
-    }
-
-    this.http
-      .post<{ message: string; finiquito: FiniquitoGenerado }>(
-        `${this.apiUrl}/empleados/${empleadoId}/finiquito`,
-        { descontar_dias: descontarDias, numero_finiquito: numeroFiniquito }
-      )
-      .subscribe({
-        next: (res) => {
-          const combinado: FiniquitoGenerado = {
-            ...finiquitoLocal,
-            ...(res?.finiquito ?? {}),
-            periodo_inicio: fechaInicio,
-            periodo_fin: fechaFin,
-            fecha_inicio: fechaInicio,
-            fecha_fin: fechaFin,
-            fecha_solicitud_inicio: fechaInicio,
-            fecha_solicitud_fin: fechaFin,
-            estado: 'Archivado',
-          };
-          finalizarConArchivado(combinado);
-        },
-        error: () => {
-          finalizarConArchivado(finiquitoLocal);
-        }
-      });
-  }
-
-  cerrarFiniquito(): void {
-    this.finiquitoGenerado.set(null);
+    URL.revokeObjectURL(url);
   }
 }

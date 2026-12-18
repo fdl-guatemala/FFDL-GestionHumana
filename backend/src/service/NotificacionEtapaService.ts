@@ -25,6 +25,7 @@ export interface DatosSolicitudNotificacion {
   observaciones?: string | null;
   requiereEvidencia?: boolean;
   fechaLimiteEvidencia?: string | null;
+  urlProceso?: string | null;
 }
 
 interface ColaboradorCatalogo {
@@ -181,7 +182,7 @@ export class NotificacionEtapaService {
 
         if (!enriquecido.jefeCorreo && enriquecido.jefeNombre) {
           const [jefeRows] = await pool.query<RowDataPacket[]>(
-            `SELECT correo
+            `SELECT nombre_completo, correo
              FROM empleados
              WHERE LOWER(TRIM(nombre_completo)) = LOWER(TRIM(?))
                AND correo IS NOT NULL
@@ -189,10 +190,14 @@ export class NotificacionEtapaService {
              LIMIT 1`,
             [enriquecido.jefeNombre]
           );
-          const correoBDJefe = (jefeRows[0] as { correo?: string } | undefined)
-            ?.correo;
-          if (correoBDJefe?.includes("@")) {
-            enriquecido.jefeCorreo = correoBDJefe.trim();
+          const jefeDb = jefeRows[0] as
+            | { nombre_completo?: string; correo?: string }
+            | undefined;
+          if (jefeDb?.nombre_completo) {
+            enriquecido.jefeNombre = jefeDb.nombre_completo.trim();
+          }
+          if (jefeDb?.correo?.includes("@")) {
+            enriquecido.jefeCorreo = jefeDb.correo.trim();
           }
         }
       }
@@ -285,9 +290,38 @@ export class NotificacionEtapaService {
     }
   }
 
+  private resolverTipoPermiso(d: DatosSolicitudNotificacion): string {
+    const rawAny = d as unknown as Record<string, unknown>;
+    const candidato = String(
+      d.tipoPermiso ??
+        d.tipoAusencia ??
+        rawAny["tipo_permiso"] ??
+        rawAny["tipo_ausencia"] ??
+        ""
+    ).trim();
+
+    if (!candidato) {
+      return "Vacaciones";
+    }
+
+    const normalizado = candidato
+      .normalize("NFD")
+      .replace(/[\u0300-\u036f]/g, "")
+      .toLowerCase();
+
+    if (
+      normalizado.includes("vacacion") ||
+      normalizado === "asuntos personales" ||
+      normalizado === "asunto personal"
+    ) {
+      return "Vacaciones";
+    }
+
+    return candidato;
+  }
+
   private resumenSolicitud(d: DatosSolicitudNotificacion): string {
-    const tipoPermiso =
-      String(d.tipoPermiso ?? d.tipoAusencia ?? "").trim() || "Vacaciones";
+    const tipoPermiso = this.resolverTipoPermiso(d);
     const motivo =
       String(d.motivo ?? d.observaciones ?? "").trim() || "No especificado";
 
@@ -346,7 +380,8 @@ export class NotificacionEtapaService {
   }
 
   /**
-   * Etapa 1: Al crear la solicitud -> notifica a Compañero, Jefe Inmediato y Solicitante.
+   * Etapa 1: Al crear la solicitud -> notifica a Compañero, registra en BD,
+   * envía al Colaborador su correo de revisión y al Jefe Inmediato correspondiente su aviso.
    */
   async notificarSolicitudCreada(
     datos: DatosSolicitudNotificacion
@@ -376,26 +411,28 @@ export class NotificacionEtapaService {
       estadoAprobacion: "pendiente",
     });
 
-    const destinosEtapa1 = Array.from(
-      new Set(
-        [d.jefeCorreo, d.correoSolicitante].filter(
-          (c): c is string => Boolean(c && c.trim().includes("@"))
-        )
-      )
-    );
+    if (d.correoSolicitante && d.correoSolicitante.trim().includes("@")) {
+      await this.correoService.enviarSolicitudAusenciaRevision({
+        para: d.correoSolicitante.trim(),
+        nombreColaborador: d.nombreSolicitante || d.codigoSolicitante,
+        urlProceso: d.urlProceso ?? undefined,
+      });
+    }
 
-    if (destinosEtapa1.length > 0) {
-      await this.despacharCorreo(
-        destinosEtapa1,
-        `Solicitud en revisión de Jefatura — ${d.nombreSolicitante}`,
-        `Hola,\n\nLa solicitud ha sido enviada y se encuentra pendiente de revisión del Jefe Inmediato:\n\n${detalle}`
-      );
+    if (d.jefeCorreo && d.jefeCorreo.trim().includes("@")) {
+      await this.correoService.enviarSolicitudAusenciaJefeInmediato({
+        para: d.jefeCorreo.trim(),
+        nombreColaborador: d.nombreSolicitante || d.codigoSolicitante,
+        nombreJefeInmediato: d.jefeNombre || "Jefe Inmediato",
+        urlProceso: d.urlProceso ?? undefined,
+      });
     }
   }
 
   /**
-   * Etapa 2: Al resolver el Jefe Inmediato -> notifica únicamente a Jefa Inmediata,
-   * Solicitante y (si aprobó) Gestión Humana.
+   * Etapa 2: Al resolver el Jefe Inmediato -> envía al Colaborador el correo
+   * "Solicitud de ausencia-Revisada" y, si fue aprobada, envía exclusivamente a Gestión Humana
+   * su correo de revisión y aprobación.
    */
   async notificarResolucionJefe(
     datos: DatosSolicitudNotificacion,
@@ -419,27 +456,24 @@ export class NotificacionEtapaService {
       .filter(Boolean)
       .join("\n");
 
-    const correosRRHH = await this.obtenerCorreosGestionHumana();
-
-    const destinos = Array.from(
-      new Set(
-        [
-          d.jefeCorreo,
-          d.correoSolicitante,
-          ...(aprobado ? correosRRHH : []),
-        ].filter((c): c is string => Boolean(c && c.trim().includes("@")))
-      )
-    );
-
-    if (destinos.length > 0) {
-      await this.despacharCorreo(
-        destinos,
-        `Solicitud ${aprobado ? "aprobada" : "rechazada"} por Jefatura — ${d.nombreSolicitante}`,
-        `Hola,\n\nLa solicitud tiene la siguiente actualización:\n\n${detalle}`
-      );
+    if (d.correoSolicitante && d.correoSolicitante.trim().includes("@")) {
+      await this.correoService.enviarSolicitudAusenciaRevisada({
+        para: d.correoSolicitante.trim(),
+        nombreColaborador: d.nombreSolicitante || d.codigoSolicitante,
+        urlProceso: d.urlProceso ?? undefined,
+      });
     }
 
     if (aprobado) {
+      const correosRRHH = await this.obtenerCorreosGestionHumana();
+      if (correosRRHH.length > 0) {
+        await this.correoService.enviarSolicitudAusenciaGestionHumana({
+          para: correosRRHH,
+          nombreColaborador: d.nombreSolicitante || d.codigoSolicitante,
+          urlProceso: d.urlProceso ?? undefined,
+        });
+      }
+
       await this.registrarNotificacionBD({
         solicitudId: d.solicitudId,
         codigoSolicitante: d.codigoSolicitante,
@@ -456,8 +490,8 @@ export class NotificacionEtapaService {
   }
 
   /**
-   * Etapa 3: Al resolver Gestión Humana -> notifica únicamente a Jefa Inmediata,
-   * Solicitante y Gestión Humana.
+   * Etapa 3: Al resolver Gestión Humana -> envía al Colaborador el correo
+   * "Solicitud de ausencia-Revisada" y registra/notifica la resolución final.
    */
   async notificarResolucionGestionHumana(
     datos: DatosSolicitudNotificacion,
@@ -488,18 +522,26 @@ export class NotificacionEtapaService {
       estadoAprobacion: aprobado ? "aprobado" : "rechazado",
     });
 
+    if (d.correoSolicitante && d.correoSolicitante.trim().includes("@")) {
+      await this.correoService.enviarSolicitudAusenciaRevisada({
+        para: d.correoSolicitante.trim(),
+        nombreColaborador: d.nombreSolicitante || d.codigoSolicitante,
+        urlProceso: d.urlProceso ?? undefined,
+      });
+    }
+
     const correosRRHH = await this.obtenerCorreosGestionHumana();
-    const destinos = Array.from(
+    const destinosInternos = Array.from(
       new Set(
-        [d.jefeCorreo, d.correoSolicitante, ...correosRRHH].filter(
-          (c): c is string => Boolean(c && c.trim().includes("@"))
+        [d.jefeCorreo, ...correosRRHH].filter((c): c is string =>
+          Boolean(c && c.trim().includes("@"))
         )
       )
     );
 
-    if (destinos.length > 0) {
+    if (destinosInternos.length > 0) {
       await this.despacharCorreo(
-        destinos,
+        destinosInternos,
         `Resolución final (${estadoFinal}) — Solicitud de ${d.nombreSolicitante}`,
         `Hola,\n\nSe ha registrado la resolución final de Gestión Humana:\n\n${detalle}`
       );

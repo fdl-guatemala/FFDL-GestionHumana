@@ -11,11 +11,15 @@ import {
 import { CommonModule } from '@angular/common';
 import { FormsModule } from '@angular/forms';
 import { HttpClient } from '@angular/common/http';
-import { Router, RouterLink } from '@angular/router';
+import { RouterLink } from '@angular/router';
 import { AuthService, type UsuarioSesion } from '../../core/services/auth.services';
+import {
+  obtenerCandidatosQr,
+  resolverQrAbsoluto,
+} from '../../utils/qr-firmas.util';
 
 interface DetalleAusenciaFila {
-  fecha_ausencia: string; // formato ISO AAAA-MM-DD para <input type="date">
+  fecha_ausencia: string;
   horario_ausencia: string;
   cantidad_solicitada: number;
   unidad_tiempo: 'días' | 'horas';
@@ -30,6 +34,18 @@ interface EvidenciaAdjunta {
   tamanoKb: number;
   dataUrl: string;
   esImagen: boolean;
+}
+
+interface PeriodoVacacionItem {
+  id?: number | string;
+  periodo_inicio?: string;
+  periodo_fin?: string;
+  fecha_inicio_periodo?: string;
+  fecha_fin_periodo?: string;
+  dias_disponibles?: number | string;
+  total_dias_gozados?: number | string;
+  finiquito_vacaciones?: string;
+  estado_finiquito?: string;
 }
 
 interface EmpleadoApiItem {
@@ -51,14 +67,18 @@ interface EmpleadoApiItem {
   agencia?: string;
   jefe_inmediato?: string | null;
   nombre_jefe_inmediato?: string | null;
+  sucursal_jefe?: string | null;
+  jefe?: EmpleadoApiItem | null;
+  fecha_ingreso?: string | null;
+  ingreso?: string | null;
   dias_disponibles_vacaciones?: number | string | null;
   vacaciones_disponibles?: number | string | null;
   dias_disponibles?: number | string | null;
   saldo_vacaciones?: number | string | null;
-  periodos?: Array<Record<string, unknown>>;
-  historial_periodos?: Array<Record<string, unknown>>;
-  vacaciones?: Array<Record<string, unknown>> | Record<string, unknown>;
-  registro_vacaciones?: Array<Record<string, unknown>>;
+  periodos?: PeriodoVacacionItem[];
+  historial_periodos?: PeriodoVacacionItem[];
+  vacaciones?: PeriodoVacacionItem[] | Record<string, unknown>;
+  registro_vacaciones?: PeriodoVacacionItem[];
   data?: EmpleadoApiItem;
   empleado?: EmpleadoApiItem;
   expediente?: EmpleadoApiItem;
@@ -66,11 +86,8 @@ interface EmpleadoApiItem {
 }
 
 const MOTIVOS_POR_TIPO_PERMISO: Record<string, string[]> = {
-  'Ausencia por Vacaciones': [
-    'Asuntos personales',
-    'Enfermedad',
-  ],
-  'Ausencia por IGSS': [
+  Vacaciones: ['Asuntos personales', 'Enfermedad'],
+  IGSS: [
     'Cita medica',
     'Farmacia',
     'Laboratorio',
@@ -80,10 +97,10 @@ const MOTIVOS_POR_TIPO_PERMISO: Record<string, string[]> = {
     'Suspensión por maternidad',
     'Suspensión por enfermedad común',
   ],
-  'Ausencia por trabajo desde casa': [
-    'Por accidentes de transito',
-    'Por enfermedad',
-    'Por bloqueos',
+  'Trabajo desde casa': [
+    'Accidentes de transito',
+    'Enfermedad',
+    'Bloqueos',
     'Casos especiales (Detallar en observaciones)',
   ],
 };
@@ -98,13 +115,13 @@ const MOTIVOS_POR_TIPO_PERMISO: Record<string, string[]> = {
 export class SolicitarVacacionesComponent implements OnInit, AfterViewInit {
   private readonly authService = inject(AuthService);
   private readonly http = inject(HttpClient);
-  private readonly router = inject(Router);
   private readonly cdr = inject(ChangeDetectorRef);
 
   @ViewChild('firmaCanvas') firmaCanvasRef?: ElementRef<HTMLCanvasElement>;
   @ViewChild('firmaJefeCanvas') firmaJefeCanvasRef?: ElementRef<HTMLCanvasElement>;
 
   private readonly apiUrl = 'http://localhost:3000/api';
+  private readonly limiteDiasPeriodo = 15;
   readonly usuario = this.authService.usuarioActual;
 
   readonly opcionesHorarioLista: string[] = [
@@ -113,6 +130,7 @@ export class SolicitarVacacionesComponent implements OnInit, AfterViewInit {
     'Media jornada tarde (12:00 - 16:00)',
     '07:00 - 09:00',
     '07:00 - 12:00',
+    '08:00 - 12:00',
     '12:00 - 14:00',
     '14:00 - 16:00',
   ];
@@ -125,12 +143,14 @@ export class SolicitarVacacionesComponent implements OnInit, AfterViewInit {
 
   readonly sucursalSignal = signal<string>('');
   readonly cargoSignal = signal<string>('');
+  readonly mensajeBloqueoPeriodo = signal<string>('');
 
   get sucursal(): string {
     return this.sucursalSignal();
   }
   set sucursal(valor: string) {
     this.sucursalSignal.set(valor);
+    this.actualizarQrsSegunPersonas();
   }
 
   get cargo(): string {
@@ -141,7 +161,7 @@ export class SolicitarVacacionesComponent implements OnInit, AfterViewInit {
   }
 
   filas: DetalleAusenciaFila[] = [
-    this.crearFilaVacia('Ausencia por Vacaciones', 'Asuntos personales'),
+    this.crearFilaVacia('Vacaciones', 'Asuntos personales'),
   ];
 
   modalidadHorario: 'trabajo_casa' | 'reposicion_tiempo' | '' = '';
@@ -150,20 +170,26 @@ export class SolicitarVacacionesComponent implements OnInit, AfterViewInit {
   tipoMotivoEspecial: 'igss' | 'vacaciones' | '' = 'vacaciones';
 
   diasDisponiblesVacaciones: number | null = null;
+  totalDiasGozadosPeriodoActual = 0;
+  periodoActualEtiqueta = '';
   observaciones = '';
 
-  // Evidencia del porqué faltaron o van a faltar
   evidenciaDescripcion = '';
   evidencias: EvidenciaAdjunta[] = [];
 
   firmaColaborador = '';
   tieneFirmaDigital = false;
   nombreJefeInmediato = '';
+  sucursalJefeInmediato = '';
   firmaJefeInmediato = '';
 
-  // Dos códigos QR (Colaborador y Jefe Inmediato)
-  qrColaboradorSrc = '/qr-code.png';
-  qrJefeSrc = '/qr-code.png';
+  qrColaboradorSrc = '';
+  qrJefeSrc = '';
+
+  private candidatosQrColaborador: string[] = [];
+  private indiceQrColaborador = 0;
+  private candidatosQrJefe: string[] = [];
+  private indiceQrJefe = 0;
 
   cargando = false;
   mensajeError = '';
@@ -192,21 +218,36 @@ export class SolicitarVacacionesComponent implements OnInit, AfterViewInit {
 
   obtenerMotivosPorTipoPermiso(tipoPermiso?: string): string[] {
     const clave = (tipoPermiso ?? '').trim();
-    return MOTIVOS_POR_TIPO_PERMISO[clave] ?? MOTIVOS_POR_TIPO_PERMISO['Ausencia por Vacaciones'];
+    return MOTIVOS_POR_TIPO_PERMISO[clave] ?? MOTIVOS_POR_TIPO_PERMISO['Vacaciones'];
   }
 
-  /** Convierte 'AAAA-MM-DD' -> 'dd/mm/aaaa' */
-  formatearFechaDDMMAAAA(fechaISO?: string | null): string {
-    if (!fechaISO) return '';
-    const limpio = String(fechaISO).trim().slice(0, 10);
-    const partes = limpio.split('-');
-    if (partes.length !== 3) return fechaISO;
-    const [anio, mes, dia] = partes;
-    if (!anio || !mes || !dia || anio.length !== 4) return fechaISO;
-    return `${dia.padStart(2, '0')}/${mes.padStart(2, '0')}/${anio}`;
+  formatearFechaDDMMAAAA(fecha?: string | Date | null): string {
+    if (!fecha) return '';
+
+    if (fecha instanceof Date) {
+      if (Number.isNaN(fecha.getTime())) return '';
+      const dia = String(fecha.getUTCDate()).padStart(2, '0');
+      const mes = String(fecha.getUTCMonth() + 1).padStart(2, '0');
+      const anio = fecha.getUTCFullYear();
+      return `${dia}/${mes}/${anio}`;
+    }
+
+    const limpio = String(fecha).trim();
+    const matchDDMMAAAA = limpio.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})$/);
+    if (matchDDMMAAAA) {
+      const [, dia, mes, anio] = matchDDMMAAAA;
+      return `${dia.padStart(2, '0')}/${mes.padStart(2, '0')}/${anio}`;
+    }
+
+    const matchISO = limpio.slice(0, 10).match(/^(\d{4})-(\d{2})-(\d{2})$/);
+    if (matchISO) {
+      const [, anio, mes, dia] = matchISO;
+      return `${dia}/${mes}/${anio}`;
+    }
+
+    return limpio;
   }
 
-  /** Convierte 'dd/mm/aaaa' -> 'AAAA-MM-DD' */
   parsearFechaDDMMAAAAaISO(fechaDDMMAAAA?: string | null): string {
     if (!fechaDDMMAAAA) return '';
     const limpio = String(fechaDDMMAAAA).trim();
@@ -222,13 +263,85 @@ export class SolicitarVacacionesComponent implements OnInit, AfterViewInit {
   }
 
   establecerQrs(colaboradorSrc?: string | null, jefeSrc?: string | null): void {
-    if (typeof colaboradorSrc === 'string' && colaboradorSrc.trim().length > 0) {
+    if (typeof colaboradorSrc === 'string') {
       this.qrColaboradorSrc = colaboradorSrc.trim();
     }
-    if (typeof jefeSrc === 'string' && jefeSrc.trim().length > 0) {
+    if (typeof jefeSrc === 'string') {
       this.qrJefeSrc = jefeSrc.trim();
     }
     this.cdr.detectChanges();
+  }
+
+  private actualizarQrsSegunPersonas(
+    codigoEmpleado?: string | number | null,
+    sucursalJefe?: string | null
+  ): void {
+    const sucursalColab = this.sucursalSignal();
+    const sucursalJefeFinal = sucursalJefe || this.sucursalJefeInmediato || sucursalColab;
+
+    this.candidatosQrColaborador = obtenerCandidatosQr({
+      nombre: this.nombreColaborador,
+      codigoEmpleado,
+      sucursal: sucursalColab,
+    });
+    this.indiceQrColaborador = 0;
+    this.qrColaboradorSrc = this.candidatosQrColaborador[0] ?? '';
+
+    const candidatosJefeSucursal = obtenerCandidatosQr({
+      nombre: this.nombreJefeInmediato,
+      sucursal: sucursalJefeFinal,
+    });
+    const candidatosJefeCentral = obtenerCandidatosQr({
+      nombre: this.nombreJefeInmediato,
+      sucursal: 'QR Oficinas Central',
+    });
+
+    this.candidatosQrJefe = Array.from(
+      new Set([...candidatosJefeSucursal, ...candidatosJefeCentral])
+    );
+    this.indiceQrJefe = 0;
+    this.qrJefeSrc = this.candidatosQrJefe[0] ?? '';
+
+    this.cdr.detectChanges();
+  }
+
+  onErrorQrColaborador(event: Event): void {
+    this.indiceQrColaborador += 1;
+    if (this.indiceQrColaborador < this.candidatosQrColaborador.length) {
+      this.qrColaboradorSrc = this.candidatosQrColaborador[this.indiceQrColaborador];
+      return;
+    }
+    this.qrColaboradorSrc = '';
+    (event.target as HTMLImageElement).style.display = 'none';
+  }
+
+  onErrorQrJefe(event: Event): void {
+    this.indiceQrJefe += 1;
+    if (this.indiceQrJefe < this.candidatosQrJefe.length) {
+      this.qrJefeSrc = this.candidatosQrJefe[this.indiceQrJefe];
+      return;
+    }
+    this.qrJefeSrc = '';
+    (event.target as HTMLImageElement).style.display = 'none';
+  }
+
+  construirPayloadFirmas() {
+    return {
+      colaborador: {
+        nombre: this.nombreColaborador,
+        sucursal: this.sucursalSignal(),
+        firma_imagen: this.firmaColaborador || null,
+        qr_ruta: this.qrColaboradorSrc || null,
+        qr_url: resolverQrAbsoluto(this.qrColaboradorSrc) || null,
+      },
+      jefe_inmediato: {
+        nombre: this.nombreJefeInmediato,
+        sucursal: this.sucursalJefeInmediato || this.sucursalSignal(),
+        firma_imagen: this.firmaJefeInmediato || null,
+        qr_ruta: this.qrJefeSrc || null,
+        qr_url: resolverQrAbsoluto(this.qrJefeSrc) || null,
+      },
+    };
   }
 
   private formatearTextoCantidad(cantidad: number, unidad: 'días' | 'horas'): string {
@@ -247,28 +360,22 @@ export class SolicitarVacacionesComponent implements OnInit, AfterViewInit {
     switch (horario.trim()) {
       case 'Jornada completa (07:00 - 16:00)':
         return { cantidad: 1, unidad: 'días' };
-
       case 'Media jornada mañana (07:00 - 12:00)':
       case 'Media jornada tarde (12:00 - 16:00)':
         return { cantidad: 0.5, unidad: 'días' };
-
       case '07:00 - 09:00':
       case '12:00 - 14:00':
       case '14:00 - 16:00':
         return { cantidad: 2, unidad: 'horas' };
-
       case '07:00 - 12:00':
+      case '08:00 - 12:00':
         return { cantidad: 4, unidad: 'horas' };
-
       default:
         return { cantidad: 1, unidad: 'días' };
     }
   }
 
-  private crearFilaVacia(
-    tipoPermiso = 'Ausencia por Vacaciones',
-    motivo?: string
-  ): DetalleAusenciaFila {
+  private crearFilaVacia(tipoPermiso = 'Vacaciones', motivo?: string): DetalleAusenciaFila {
     const horarioInicial = this.opcionesHorarioLista[0];
     const { cantidad, unidad } = this.obtenerCantidadYUnidadPorHorario(horarioInicial);
     const motivosDisponibles = this.obtenerMotivosPorTipoPermiso(tipoPermiso);
@@ -289,15 +396,12 @@ export class SolicitarVacacionesComponent implements OnInit, AfterViewInit {
   alCambiarHorarioFila(index: number, horarioSeleccionado?: string): void {
     const fila = this.filas[index];
     if (!fila) return;
-
     const horario = (horarioSeleccionado ?? fila.horario_ausencia ?? '').trim();
     const { cantidad, unidad } = this.obtenerCantidadYUnidadPorHorario(horario);
-
     fila.horario_ausencia = horario;
     fila.cantidad_solicitada = cantidad;
     fila.unidad_tiempo = unidad;
     fila.dias_horas_solicitadas = this.formatearTextoCantidad(cantidad, unidad);
-
     this.cdr.detectChanges();
   }
 
@@ -335,14 +439,13 @@ export class SolicitarVacacionesComponent implements OnInit, AfterViewInit {
   alCambiarTipoPermisoFila(index: number, tipoSeleccionado: string): void {
     const fila = this.filas[index];
     if (!fila) return;
-
     fila.tipo_permiso = tipoSeleccionado;
     const motivosDisponibles = this.obtenerMotivosPorTipoPermiso(tipoSeleccionado);
     if (!motivosDisponibles.includes(fila.motivo)) {
       fila.motivo = motivosDisponibles[0] ?? '';
     }
-
     this.sincronizarEstadoPorTipoPermiso(tipoSeleccionado, fila.motivo);
+    this.evaluarLimitePeriodoActual();
     this.cdr.detectChanges();
   }
 
@@ -354,11 +457,11 @@ export class SolicitarVacacionesComponent implements OnInit, AfterViewInit {
   }
 
   private sincronizarEstadoPorTipoPermiso(tipoPermiso: string, motivo: string): void {
-    if (tipoPermiso === 'Ausencia por Vacaciones') {
+    if (tipoPermiso === 'Vacaciones') {
       this.tipoMotivoEspecial = 'vacaciones';
-    } else if (tipoPermiso === 'Ausencia por IGSS') {
+    } else if (tipoPermiso === 'IGSS') {
       this.tipoMotivoEspecial = 'igss';
-    } else if (tipoPermiso === 'Ausencia por trabajo desde casa') {
+    } else if (tipoPermiso === 'Trabajo desde casa') {
       this.modalidadHorario = 'trabajo_casa';
     }
 
@@ -369,13 +472,41 @@ export class SolicitarVacacionesComponent implements OnInit, AfterViewInit {
     }
   }
 
+  private periodoCumplio15Dias(): boolean {
+    const gozados = Number(this.totalDiasGozadosPeriodoActual || 0);
+    const disponibles =
+      this.diasDisponiblesVacaciones !== null && this.diasDisponiblesVacaciones !== undefined
+        ? Number(this.diasDisponiblesVacaciones)
+        : this.limiteDiasPeriodo;
+    return gozados >= this.limiteDiasPeriodo || disponibles <= 0;
+  }
+
+  private construirMensajeLimitePeriodo(): string {
+    const rango = this.periodoActualEtiqueta || 'actual';
+    return `Ya tienes tus ${this.limiteDiasPeriodo} días de vacaciones del período ${rango}. Tienes que esperar a que se genere el siguiente período para solicitar más vacaciones.`;
+  }
+
+  private evaluarLimitePeriodoActual(): void {
+    const solicitaVacaciones = this.filas.some((f) => f.tipo_permiso === 'Vacaciones');
+    if (solicitaVacaciones && this.periodoCumplio15Dias()) {
+      const msg = this.construirMensajeLimitePeriodo();
+      this.mensajeBloqueoPeriodo.set(msg);
+      this.mensajeError = msg;
+    } else {
+      this.mensajeBloqueoPeriodo.set('');
+      if (this.mensajeError === this.construirMensajeLimitePeriodo()) {
+        this.mensajeError = '';
+      }
+    }
+  }
+
   onSeleccionarEvidencias(event: Event): void {
     const input = event.target as HTMLInputElement | null;
     const archivos = input?.files;
     if (!archivos || archivos.length === 0) return;
 
     this.mensajeError = '';
-    const maxBytes = 5 * 1024 * 1024; // 5 MB por archivo
+    const maxBytes = 5 * 1024 * 1024;
 
     Array.from(archivos).forEach((archivo) => {
       if (archivo.size > maxBytes) {
@@ -410,9 +541,7 @@ export class SolicitarVacacionesComponent implements OnInit, AfterViewInit {
       lector.readAsDataURL(archivo);
     });
 
-    if (input) {
-      input.value = '';
-    }
+    if (input) input.value = '';
   }
 
   eliminarEvidencia(index: number): void {
@@ -451,7 +580,6 @@ export class SolicitarVacacionesComponent implements OnInit, AfterViewInit {
   private obtenerCoordenadas(event: MouseEvent | TouchEvent): { x: number; y: number } {
     const canvas = this.firmaCanvasRef?.nativeElement;
     if (!canvas) return { x: 0, y: 0 };
-
     const rect = canvas.getBoundingClientRect();
     if (event instanceof TouchEvent) {
       const touch = event.touches[0] ?? event.changedTouches[0];
@@ -460,20 +588,13 @@ export class SolicitarVacacionesComponent implements OnInit, AfterViewInit {
         y: (touch?.clientY ?? rect.top) - rect.top,
       };
     }
-
-    return {
-      x: event.clientX - rect.left,
-      y: event.clientY - rect.top,
-    };
+    return { x: event.clientX - rect.left, y: event.clientY - rect.top };
   }
 
   iniciarTrazo(event: MouseEvent | TouchEvent): void {
-    if (event instanceof TouchEvent) {
-      event.preventDefault();
-    }
+    if (event instanceof TouchEvent) event.preventDefault();
     const canvas = this.firmaCanvasRef?.nativeElement;
     if (!canvas) return;
-
     const rect = canvas.getBoundingClientRect();
     const ratio = Math.max(window.devicePixelRatio || 1, 1);
     if (
@@ -485,7 +606,6 @@ export class SolicitarVacacionesComponent implements OnInit, AfterViewInit {
       this.inicializarCanvasFirma();
     }
     if (!this.ctx) return;
-
     const { x, y } = this.obtenerCoordenadas(event);
     this.dibujando = true;
     this.ctx.beginPath();
@@ -494,10 +614,7 @@ export class SolicitarVacacionesComponent implements OnInit, AfterViewInit {
 
   dibujarTrazo(event: MouseEvent | TouchEvent): void {
     if (!this.dibujando || !this.ctx) return;
-    if (event instanceof TouchEvent) {
-      event.preventDefault();
-    }
-
+    if (event instanceof TouchEvent) event.preventDefault();
     const { x, y } = this.obtenerCoordenadas(event);
     this.ctx.lineTo(x, y);
     this.ctx.stroke();
@@ -509,9 +626,7 @@ export class SolicitarVacacionesComponent implements OnInit, AfterViewInit {
   finalizarTrazo(): void {
     if (!this.dibujando) return;
     this.dibujando = false;
-    if (this.ctx) {
-      this.ctx.beginPath();
-    }
+    if (this.ctx) this.ctx.beginPath();
     const canvas = this.firmaCanvasRef?.nativeElement;
     if (canvas && this.tieneFirmaDigital) {
       this.firmaColaborador = canvas.toDataURL('image/png');
@@ -535,7 +650,6 @@ export class SolicitarVacacionesComponent implements OnInit, AfterViewInit {
   private obtenerCoordenadasJefe(event: MouseEvent | TouchEvent): { x: number; y: number } {
     const canvas = this.firmaJefeCanvasRef?.nativeElement;
     if (!canvas) return { x: 0, y: 0 };
-
     const rect = canvas.getBoundingClientRect();
     if (event instanceof TouchEvent) {
       const touch = event.touches[0] ?? event.changedTouches[0];
@@ -544,20 +658,13 @@ export class SolicitarVacacionesComponent implements OnInit, AfterViewInit {
         y: (touch?.clientY ?? rect.top) - rect.top,
       };
     }
-
-    return {
-      x: event.clientX - rect.left,
-      y: event.clientY - rect.top,
-    };
+    return { x: event.clientX - rect.left, y: event.clientY - rect.top };
   }
 
   iniciarTrazoJefe(event: MouseEvent | TouchEvent): void {
-    if (event instanceof TouchEvent) {
-      event.preventDefault();
-    }
+    if (event instanceof TouchEvent) event.preventDefault();
     const canvas = this.firmaJefeCanvasRef?.nativeElement;
     if (!canvas) return;
-
     const rect = canvas.getBoundingClientRect();
     const ratio = Math.max(window.devicePixelRatio || 1, 1);
     if (
@@ -569,7 +676,6 @@ export class SolicitarVacacionesComponent implements OnInit, AfterViewInit {
       this.inicializarCanvasFirmaJefe();
     }
     if (!this.ctxJefe) return;
-
     const { x, y } = this.obtenerCoordenadasJefe(event);
     this.dibujandoJefe = true;
     this.ctxJefe.beginPath();
@@ -578,10 +684,7 @@ export class SolicitarVacacionesComponent implements OnInit, AfterViewInit {
 
   dibujarTrazoJefe(event: MouseEvent | TouchEvent): void {
     if (!this.dibujandoJefe || !this.ctxJefe) return;
-    if (event instanceof TouchEvent) {
-      event.preventDefault();
-    }
-
+    if (event instanceof TouchEvent) event.preventDefault();
     const { x, y } = this.obtenerCoordenadasJefe(event);
     this.ctxJefe.lineTo(x, y);
     this.ctxJefe.stroke();
@@ -592,9 +695,7 @@ export class SolicitarVacacionesComponent implements OnInit, AfterViewInit {
   finalizarTrazoJefe(): void {
     if (!this.dibujandoJefe) return;
     this.dibujandoJefe = false;
-    if (this.ctxJefe) {
-      this.ctxJefe.beginPath();
-    }
+    if (this.ctxJefe) this.ctxJefe.beginPath();
     const canvas = this.firmaJefeCanvasRef?.nativeElement;
     if (canvas) {
       this.firmaJefeInmediato = canvas.toDataURL('image/png');
@@ -618,12 +719,8 @@ export class SolicitarVacacionesComponent implements OnInit, AfterViewInit {
 
   private primerTexto(...valores: unknown[]): string | undefined {
     for (const val of valores) {
-      if (typeof val === 'string' && val.trim().length > 0) {
-        return val.trim();
-      }
-      if (typeof val === 'number' && Number.isFinite(val)) {
-        return String(val);
-      }
+      if (typeof val === 'string' && val.trim().length > 0) return val.trim();
+      if (typeof val === 'number' && Number.isFinite(val)) return String(val);
     }
     return undefined;
   }
@@ -641,12 +738,7 @@ export class SolicitarVacacionesComponent implements OnInit, AfterViewInit {
 
   private extraerCargo(obj?: EmpleadoApiItem | null): string | undefined {
     if (!obj) return undefined;
-    return this.primerTexto(
-      obj.puesto,
-      obj.cargo,
-      obj.nombre_puesto,
-      obj.puesto_trabajo
-    );
+    return this.primerTexto(obj.puesto, obj.cargo, obj.nombre_puesto, obj.puesto_trabajo);
   }
 
   private extraerNombre(obj?: EmpleadoApiItem | null): string | undefined {
@@ -660,82 +752,74 @@ export class SolicitarVacacionesComponent implements OnInit, AfterViewInit {
   }
 
   private parsearNumeroSeguro(valor: unknown): number | null {
-    if (valor === undefined || valor === null || String(valor).trim() === '') {
-      return null;
-    }
+    if (valor === undefined || valor === null || String(valor).trim() === '') return null;
     const num = Number(String(valor).replace(',', '.').trim());
     return Number.isFinite(num) ? num : null;
   }
 
-  private extraerDiasDesdePeriodos(lista: unknown): number | null {
+  private seleccionarPeriodoRelevante(lista: unknown): PeriodoVacacionItem | null {
     if (!Array.isArray(lista) || lista.length === 0) return null;
-    let suma = 0;
-    let encontroAlguno = false;
-
-    for (const item of lista) {
-      if (!item || typeof item !== 'object') continue;
-      const fila = item as Record<string, unknown>;
-      const disp =
-        this.parsearNumeroSeguro(fila['dias_disponibles']) ??
-        this.parsearNumeroSeguro(fila['disponibles']) ??
-        this.parsearNumeroSeguro(fila['dias_restantes']) ??
-        this.parsearNumeroSeguro(fila['saldo']);
-
-      if (disp !== null) {
-        suma += disp;
-        encontroAlguno = true;
-      }
-    }
-
-    return encontroAlguno ? Number(suma.toFixed(2)) : null;
+    const periodos = lista.filter(
+      (item): item is PeriodoVacacionItem => Boolean(item && typeof item === 'object')
+    );
+    if (periodos.length === 0) return null;
+    const hoyIso = this.fechaActual;
+    const vigente = periodos.find((p) => {
+      const ini = String(p.periodo_inicio ?? p.fecha_inicio_periodo ?? '').slice(0, 10);
+      const fin = String(p.periodo_fin ?? p.fecha_fin_periodo ?? '').slice(0, 10);
+      return ini && fin && hoyIso >= ini && hoyIso < fin;
+    });
+    return vigente ?? periodos[periodos.length - 1];
   }
 
-  private extraerDiasDisponibles(obj?: Record<string, unknown> | null): number | null {
-    if (!obj || typeof obj !== 'object') return null;
-
+  private sincronizarDatosPeriodo(obj?: Record<string, unknown> | null): void {
+    if (!obj || typeof obj !== 'object') return;
     const listasPosibles = [
       obj['periodos'],
       obj['historial_periodos'],
       obj['registro_vacaciones'],
       Array.isArray(obj['vacaciones']) ? obj['vacaciones'] : null,
     ];
-
     for (const lista of listasPosibles) {
-      const totalPeriodos = this.extraerDiasDesdePeriodos(lista);
-      if (totalPeriodos !== null) {
-        return totalPeriodos;
+      const periodo = this.seleccionarPeriodoRelevante(lista);
+      if (periodo) {
+        const iniFmt = this.formatearFechaDDMMAAAA(
+          periodo.periodo_inicio ?? periodo.fecha_inicio_periodo
+        );
+        const finFmt = this.formatearFechaDDMMAAAA(
+          periodo.periodo_fin ?? periodo.fecha_fin_periodo
+        );
+        if (iniFmt && finFmt) this.periodoActualEtiqueta = `${iniFmt} al ${finFmt}`;
+        const gozados = this.parsearNumeroSeguro(periodo.total_dias_gozados) ?? 0;
+        this.totalDiasGozadosPeriodoActual = gozados;
+        const disp =
+          this.parsearNumeroSeguro(periodo.dias_disponibles) ??
+          Math.max(0, Number((this.limiteDiasPeriodo - gozados).toFixed(2)));
+        this.diasDisponiblesVacaciones = Number(disp.toFixed(2));
+        return;
       }
     }
-
-    if (obj['vacaciones'] && typeof obj['vacaciones'] === 'object' && !Array.isArray(obj['vacaciones'])) {
-      const desdeVac = this.extraerDiasDisponibles(
-        obj['vacaciones'] as Record<string, unknown>
-      );
-      if (desdeVac !== null) return desdeVac;
-    }
-
     const candidatos: unknown[] = [
       obj['vacaciones_disponibles'],
       obj['dias_disponibles_vacaciones'],
       obj['dias_disponibles'],
       obj['saldo_vacaciones'],
-      obj['vacacionesDisponibles'],
-      obj['diasDisponiblesVacaciones'],
     ];
-
     for (const cand of candidatos) {
       const num = this.parsearNumeroSeguro(cand);
       if (num !== null) {
-        return Number(num.toFixed(2));
+        this.diasDisponiblesVacaciones = Number(num.toFixed(2));
+        this.totalDiasGozadosPeriodoActual = Math.max(
+          0,
+          Number((this.limiteDiasPeriodo - this.diasDisponiblesVacaciones).toFixed(2))
+        );
+        return;
       }
     }
-
-    return null;
   }
 
   private aplicarDatosEmpleado(data?: EmpleadoApiItem | null): void {
     if (!data || typeof data !== 'object') return;
-
     const origen =
       (data.data && typeof data.data === 'object' ? data.data : null) ??
       (data.empleado && typeof data.empleado === 'object' ? data.empleado : null) ??
@@ -743,77 +827,59 @@ export class SolicitarVacacionesComponent implements OnInit, AfterViewInit {
       data;
 
     const nombreReal = this.extraerNombre(origen);
-    if (nombreReal) {
-      this.nombreColaborador = nombreReal;
-    }
+    if (nombreReal) this.nombreColaborador = nombreReal;
 
     const sucursalReal = this.extraerSucursal(origen);
-    if (sucursalReal) {
-      this.sucursalSignal.set(sucursalReal);
-    }
+    if (sucursalReal) this.sucursalSignal.set(sucursalReal);
 
     const cargoReal = this.extraerCargo(origen);
-    if (cargoReal) {
-      this.cargoSignal.set(cargoReal);
+    if (cargoReal) this.cargoSignal.set(cargoReal);
+
+    const jefeReal = this.primerTexto(origen.nombre_jefe_inmediato, origen.jefe_inmediato);
+    if (jefeReal) this.nombreJefeInmediato = this.limpiarNombreJefe(jefeReal);
+
+    const jefeSucursal = this.primerTexto(
+      origen.sucursal_jefe,
+      this.extraerSucursal(origen.jefe)
+    );
+    if (jefeSucursal) this.sucursalJefeInmediato = jefeSucursal;
+
+    this.sincronizarDatosPeriodo(origen as Record<string, unknown>);
+    if (this.diasDisponiblesVacaciones === null) {
+      this.sincronizarDatosPeriodo(data as Record<string, unknown>);
     }
 
-    const jefeReal = this.primerTexto(
-      origen.nombre_jefe_inmediato,
-      origen.jefe_inmediato
+    this.actualizarQrsSegunPersonas(
+      origen.codigo_empleado ?? data.codigo_empleado,
+      jefeSucursal
     );
-    if (jefeReal) {
-      this.nombreJefeInmediato = this.limpiarNombreJefe(jefeReal);
-    }
-
-    const diasDesdeOrigen = this.extraerDiasDisponibles(
-      origen as Record<string, unknown>
-    );
-    const diasDesdeRaiz = this.extraerDiasDisponibles(
-      data as Record<string, unknown>
-    );
-    const diasDesdeResumen =
-      data.resumen && typeof data.resumen === 'object'
-        ? this.extraerDiasDisponibles(data.resumen as Record<string, unknown>)
-        : null;
-
-    const diasResueltos = diasDesdeOrigen ?? diasDesdeRaiz ?? diasDesdeResumen;
-    if (diasResueltos !== null) {
-      this.diasDisponiblesVacaciones = diasResueltos;
-    }
-
+    this.evaluarLimitePeriodoActual();
     this.cdr.detectChanges();
   }
 
   private cargarDatosColaborador(): void {
     const u = this.usuario() as (UsuarioSesion & EmpleadoApiItem) | null;
-
     this.aplicarDatosEmpleado(u);
     if (!this.nombreColaborador) {
       this.nombreColaborador = this.primerTexto(u?.codigo_empleado) ?? '';
     }
-
     const empleadoId = u?.empleado_id ?? u?.id ?? '';
     const codigoEmpleado = u?.codigo_empleado ?? '';
-
     if (empleadoId || codigoEmpleado) {
       const query = `?empleado_id=${encodeURIComponent(String(empleadoId))}&codigo_empleado=${encodeURIComponent(String(codigoEmpleado))}`;
-      this.http
-        .get<EmpleadoApiItem>(`${this.apiUrl}/empleados/mi-expediente${query}`)
-        .subscribe({
-          next: (res) => {
-            this.aplicarDatosEmpleado(res);
-            if (
-              !this.sucursalSignal() ||
-              !this.cargoSignal() ||
-              this.diasDisponiblesVacaciones === null
-            ) {
-              this.buscarEnListaEmpleados(codigoEmpleado, this.nombreColaborador);
-            }
-          },
-          error: () => {
+      this.http.get<EmpleadoApiItem>(`${this.apiUrl}/empleados/mi-expediente${query}`).subscribe({
+        next: (res) => {
+          this.aplicarDatosEmpleado(res);
+          if (
+            !this.sucursalSignal() ||
+            !this.cargoSignal() ||
+            this.diasDisponiblesVacaciones === null
+          ) {
             this.buscarEnListaEmpleados(codigoEmpleado, this.nombreColaborador);
-          },
-        });
+          }
+        },
+        error: () => this.buscarEnListaEmpleados(codigoEmpleado, this.nombreColaborador),
+      });
     } else {
       this.buscarEnListaEmpleados('', this.nombreColaborador);
     }
@@ -829,10 +895,8 @@ export class SolicitarVacacionesComponent implements OnInit, AfterViewInit {
             : Array.isArray(res?.empleados)
               ? res.empleados
               : [];
-
         const codigoNorm = codigo.trim().toLowerCase();
         const nombreNorm = nombre.trim().toLowerCase();
-
         const encontrado = lista.find((emp) => {
           const codEmp = String(emp.codigo_empleado ?? '').trim().toLowerCase();
           const nomEmp = (this.extraerNombre(emp) ?? '').toLowerCase();
@@ -841,10 +905,7 @@ export class SolicitarVacacionesComponent implements OnInit, AfterViewInit {
             (nombreNorm.length > 0 && nomEmp === nombreNorm)
           );
         });
-
-        if (encontrado) {
-          this.aplicarDatosEmpleado(encontrado);
-        }
+        if (encontrado) this.aplicarDatosEmpleado(encontrado);
       },
       error: () => {},
     });
@@ -861,23 +922,20 @@ export class SolicitarVacacionesComponent implements OnInit, AfterViewInit {
   private diasDeAnticipacion(fechaAusenciaISO: string): number {
     const [anioBase, mesBase, diaBase] = this.fechaActual.split('-').map(Number);
     const [anioAus, mesAus, diaAus] = fechaAusenciaISO.split('-').map(Number);
-
-    if (!anioBase || !mesBase || !diaBase || !anioAus || !mesAus || !diaAus) {
-      return 0;
-    }
-
+    if (!anioBase || !mesBase || !diaBase || !anioAus || !mesAus || !diaAus) return 0;
     const utcBase = Date.UTC(anioBase, mesBase - 1, diaBase);
     const utcAus = Date.UTC(anioAus, mesAus - 1, diaAus);
-    const unDiaMs = 1000 * 60 * 60 * 24;
-
-    return Math.round((utcAus - utcBase) / unDiaMs);
+    return Math.round((utcAus - utcBase) / (1000 * 60 * 60 * 24));
   }
 
   private calcularTotalDiasSolicitados(): number {
     return this.filas.reduce((acc, fila) => {
       const cantidad = Number(fila.cantidad_solicitada);
       if (Number.isFinite(cantidad) && cantidad > 0) {
-        return acc + (fila.unidad_tiempo === 'horas' ? Number((cantidad / 8).toFixed(2)) : cantidad);
+        return (
+          acc +
+          (fila.unidad_tiempo === 'horas' ? Number((cantidad / 8).toFixed(2)) : cantidad)
+        );
       }
       const texto = String(fila.dias_horas_solicitadas ?? '').trim().replace(',', '.');
       const match = texto.match(/(\d+(?:\.\d+)?)/);
@@ -887,134 +945,83 @@ export class SolicitarVacacionesComponent implements OnInit, AfterViewInit {
   }
 
   agregarFila(): void {
-    const tipoBase = this.filas[0]?.tipo_permiso || 'Ausencia por Vacaciones';
+    const tipoBase = this.filas[0]?.tipo_permiso || 'Vacaciones';
     const motivoBase = this.filas[0]?.motivo;
     this.filas.push(this.crearFilaVacia(tipoBase, motivoBase));
+    this.evaluarLimitePeriodoActual();
   }
 
   eliminarFila(index: number): void {
-    if (this.filas.length > 1) {
-      this.filas.splice(index, 1);
-    }
+    if (this.filas.length <= 1) return;
+    this.filas.splice(index, 1);
+    this.evaluarLimitePeriodoActual();
   }
 
   enviarSolicitud(): void {
     this.mensajeError = '';
     this.mensajeExito = '';
 
+    const filaSinFecha = this.filas.find((f) => !f.fecha_ausencia?.trim());
+    if (filaSinFecha) {
+      this.mensajeError = 'Selecciona la fecha de ausencia en todas las filas.';
+      return;
+    }
+
+    const solicitaVacaciones = this.filas.some((f) => f.tipo_permiso === 'Vacaciones');
+    if (solicitaVacaciones && this.periodoCumplio15Dias()) {
+      this.mensajeError = this.construirMensajeLimitePeriodo();
+      return;
+    }
+
     const u = this.usuario() as (UsuarioSesion & EmpleadoApiItem) | null;
-    const filaInvalida = this.filas.some(
-      (f) => !f.fecha_ausencia || !(Number(f.cantidad_solicitada) > 0)
-    );
+    const firmas = this.construirPayloadFirmas();
 
-    if (filaInvalida) {
-      this.mensajeError =
-        'Complete al menos la fecha de ausencia y la cantidad de días u horas solicitadas en cada fila.';
-      return;
-    }
-
-    for (const fila of this.filas) {
-      const anticipacion = this.diasDeAnticipacion(fila.fecha_ausencia);
-
-      if (anticipacion === 0) {
-        this.mensajeError =
-          'No se puede enviar la solicitud porque es del mismo día; tiene que enviarse con 3 días de anticipación antes de faltar.';
-        return;
-      }
-
-      if (anticipacion < 3) {
-        this.mensajeError =
-          'No se puede enviar la solicitud: tiene que enviarse con 3 días de anticipación antes de faltar.';
-        return;
-      }
-    }
-
-    if (!this.tieneFirmaDigital || !this.firmaColaborador) {
-      this.mensajeError =
-        'Por favor realice su firma digital en el recuadro de Firma del colaborador.';
-      return;
-    }
+    const payload = {
+      empleado_id: u?.empleado_id ?? u?.id ?? null,
+      codigo_empleado: u?.codigo_empleado ?? null,
+      nombre_colaborador: this.nombreColaborador,
+      fecha_solicitud: this.fechaActual,
+      sucursal: this.sucursalSignal(),
+      cargo: this.cargoSignal(),
+      tipo_aviso: this.tipoAviso,
+      modalidad_horario: this.modalidadHorario,
+      condicion_salario: this.condicionSalario,
+      tipo_motivo_especial: this.tipoMotivoEspecial,
+      dias_disponibles_vacaciones: this.diasDisponiblesVacaciones,
+      observaciones: this.observaciones,
+      evidencia_descripcion: this.evidenciaDescripcion,
+      evidencias: this.evidencias,
+      nombre_jefe_inmediato: this.nombreJefeInmediato,
+      firma_colaborador: this.firmaColaborador || null,
+      firma_jefe_inmediato: this.firmaJefeInmediato || null,
+      qr_colaborador_ruta: firmas.colaborador.qr_ruta,
+      qr_colaborador_url: firmas.colaborador.qr_url,
+      qr_jefe_ruta: firmas.jefe_inmediato.qr_ruta,
+      qr_jefe_url: firmas.jefe_inmediato.qr_url,
+      firmas,
+      filas: this.filas.map((fila) => ({
+        ...fila,
+        fecha_ausencia_ddmmaaaa: this.formatearFechaDDMMAAAA(fila.fecha_ausencia),
+        anticipacion_dias: this.diasDeAnticipacion(fila.fecha_ausencia),
+      })),
+      total_dias_solicitados: this.calcularTotalDiasSolicitados(),
+    };
 
     this.cargando = true;
 
-    const filasNormalizadas = this.filas.map((f) => ({
-      ...f,
-      fecha_ausencia_dd_mm_aaaa: this.formatearFechaDDMMAAAA(f.fecha_ausencia),
-      dias_horas_solicitadas: this.formatearTextoCantidad(
-        Number(f.cantidad_solicitada) || 1,
-        f.unidad_tiempo || 'días'
-      ),
-    }));
-
-    const primeraFecha = filasNormalizadas[0]?.fecha_ausencia ?? this.fechaActual;
-    const totalDias = this.calcularTotalDiasSolicitados();
-    const empleadoIdResuelto = u?.empleado_id ?? u?.id ?? null;
-    const diasDisponiblesNum =
-      this.diasDisponiblesVacaciones !== null &&
-      this.diasDisponiblesVacaciones !== undefined &&
-      String(this.diasDisponiblesVacaciones).trim() !== '' &&
-      Number.isFinite(Number(this.diasDisponiblesVacaciones))
-        ? Number(Number(this.diasDisponiblesVacaciones).toFixed(2))
-        : null;
-
-    const payload = {
-      empleado_id: empleadoIdResuelto,
-      codigo_empleado: u?.codigo_empleado ?? '',
-      nombre_colaborador: this.nombreColaborador,
-      fecha_solicitud: this.fechaActual,
-      fecha_solicitud_dd_mm_aaaa: this.formatearFechaDDMMAAAA(this.fechaActual),
-      fecha_disfrute: primeraFecha,
-      fecha_disfrute_dd_mm_aaaa: this.formatearFechaDDMMAAAA(primeraFecha),
-      dias_tomados: totalDias,
-      estado: 'Pendiente',
-      estado_constancia: 'Pendiente',
-      estado_jefe: 'Pendiente',
-      estado_evidencia: 'Pendiente',
-      estado_gh: 'Pendiente',
-      tipo_permiso: filasNormalizadas[0]?.tipo_permiso || 'Ausencia por Vacaciones',
-      motivo: filasNormalizadas[0]?.motivo || 'Asuntos personales',
-      sucursal: this.sucursalSignal(),
-      cargo: this.cargoSignal(),
-      detalle_ausencias: filasNormalizadas,
-      seleccion_x: {
-        modalidad_horario: this.modalidadHorario,
-        condicion_salario: this.condicionSalario,
-        tipo_aviso: this.tipoAviso,
-        motivo_especial: this.tipoMotivoEspecial,
-      },
-      dias_disponibles_vacaciones: diasDisponiblesNum,
-      vacaciones_disponibles: diasDisponiblesNum,
-      observaciones: this.observaciones.trim(),
-      evidencia_descripcion: this.evidenciaDescripcion.trim(),
-      evidencias: this.evidencias,
-      firma_colaborador: this.firmaColaborador,
-      nombre_jefe_inmediato: this.limpiarNombreJefe(this.nombreJefeInmediato),
-      firma_jefe_inmediato: this.firmaJefeInmediato,
-      codigo_qr_colaborador: this.qrColaboradorSrc,
-      codigo_qr_jefe: this.qrJefeSrc,
-    };
-
-    this.http.post<any>(`${this.apiUrl}/vacaciones/solicitudes`, payload).subscribe({
-      next: (res) => {
+    this.http.post(`${this.apiUrl}/solicitudes-ausencia`, payload).subscribe({
+      next: () => {
         this.cargando = false;
         this.mensajeExito = 'Solicitud de ausencia enviada correctamente.';
-        const idCreado = res?.id ?? res?.data?.id ?? res?.registro?.id;
-        setTimeout(() => {
-          if (idCreado) {
-            this.router.navigate(['/procesovacaciones'], {
-              queryParams: { solicitudId: idCreado },
-            });
-          } else {
-            this.router.navigate(['/procesovacaciones']);
-          }
-        }, 1500);
+        this.cdr.detectChanges();
       },
       error: (err) => {
         this.cargando = false;
         this.mensajeError =
           err?.error?.message ||
           err?.error?.error ||
-          'No se pudo registrar la solicitud. Verifica la ruta del backend.';
+          'No se pudo enviar la solicitud. Verifica la conexión con el servidor.';
+        this.cdr.detectChanges();
       },
     });
   }

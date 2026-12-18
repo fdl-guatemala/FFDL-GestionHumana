@@ -1,5 +1,6 @@
 import type { ResultSetHeader, RowDataPacket } from "mysql2/promise";
 import { pool } from "../config/database.ts";
+import { MailService } from "../service/MailService.ts";
 
 export type DestinatarioNotificacion =
   | "JEFE_INMEDIATO"
@@ -11,8 +12,11 @@ export interface CrearNotificacionInput {
   tipoSolicitud?: string;
   destinatarioTipo: DestinatarioNotificacion;
   destinatarioReferencia?: string | null;
-  titulo: string;
-  mensaje: string;
+  colaboradorNombre?: string | null;
+  urlProceso?: string | null;
+  titulo?: string;
+  mensaje?: string;
+  enviarCorreo?: boolean;
 }
 
 export interface NotificacionRow extends RowDataPacket {
@@ -35,6 +39,8 @@ export interface FiltroNotificacionesInput {
 }
 
 export class NotificacionRepository {
+  private mailService = new MailService();
+
   private normalizarTexto(valor: unknown): string {
     return String(valor ?? "")
       .normalize("NFD")
@@ -70,13 +76,102 @@ export class NotificacionRepository {
     if (!refNorm || !candNorm) return false;
     if (refNorm === candNorm) return true;
 
-    // Evita falsos positivos cuando el candidato es solo un número corto (ej. "4" o "404")
     const esSoloDigitos = /^\d+$/.test(candNorm);
     if (esSoloDigitos) {
       return refNorm === candNorm;
     }
 
     return refNorm.includes(candNorm) || candNorm.includes(refNorm);
+  }
+
+  private async obtenerDatosEmpleado(
+    referencia?: string | null
+  ): Promise<{ correos: string[]; nombreEmpleado: string | null }> {
+    const correos = new Set<string>();
+    let nombreEmpleado: string | null = null;
+
+    const agregarCorreo = (val: unknown) => {
+      const c = String(val ?? "").trim();
+      if (c && c.includes("@")) {
+        correos.add(c);
+      }
+    };
+
+    const refNorm = this.normalizarTexto(referencia);
+    if (!refNorm) {
+      return { correos: [], nombreEmpleado: null };
+    }
+
+    try {
+      const [empleados] = await pool.query<RowDataPacket[]>(
+        `SELECT * FROM empleados`
+      );
+
+      for (const emp of empleados) {
+        const idNorm = this.normalizarTexto(emp.id);
+        const codNorm = this.normalizarTexto(emp.codigo_empleado ?? emp.codigo);
+        const nomNorm = this.normalizarTexto(emp.nombre_completo ?? emp.nombre);
+
+        const coincide =
+          (idNorm && this.coincideReferencia(refNorm, idNorm)) ||
+          (codNorm && this.coincideReferencia(refNorm, codNorm)) ||
+          (nomNorm && this.coincideReferencia(refNorm, nomNorm));
+
+        if (coincide) {
+          const correoEmp =
+            emp.correo ??
+            emp.email ??
+            emp.correo_electronico ??
+            emp.correo_institucional ??
+            emp.correo_personal ??
+            emp.correo_trabajo;
+          agregarCorreo(correoEmp);
+
+          if (!nombreEmpleado && (emp.nombre_completo ?? emp.nombre)) {
+            nombreEmpleado = String(emp.nombre_completo ?? emp.nombre).trim();
+          }
+        }
+      }
+    } catch (error) {
+      console.error(
+        "[NotificacionRepository] Error consultando datos del empleado:",
+        error
+      );
+    }
+
+    return { correos: Array.from(correos), nombreEmpleado };
+  }
+
+  private async enviarCorreoColaborador(input: {
+    destinatarioReferencia: string | null;
+    colaboradorNombre?: string | null;
+    urlProceso?: string | null;
+  }): Promise<void> {
+    const { correos, nombreEmpleado } = await this.obtenerDatosEmpleado(
+      input.destinatarioReferencia
+    );
+
+    if (correos.length === 0) {
+      console.warn(
+        `[NotificacionRepository] No se encontró correo para referencia="${input.destinatarioReferencia}"`
+      );
+      return;
+    }
+
+    const nombreFinal = String(
+      input.colaboradorNombre ||
+        nombreEmpleado ||
+        input.destinatarioReferencia ||
+        ""
+    ).trim();
+
+    for (const correo of correos) {
+      await this.mailService.enviarSolicitudAusenciaRevision({
+        correo,
+        nombreColaborador: nombreFinal,
+        urlProceso: input.urlProceso ?? undefined,
+      });
+    }
   }
 
   async crear(input: CrearNotificacionInput): Promise<number> {
@@ -93,6 +188,7 @@ export class NotificacionRepository {
       VALUES (?, ?, ?, ?, ?, ?, 0)
     `;
 
+    const tipoSolicitud = input.tipoSolicitud ?? "SOLICITUD";
     const referenciaLimpia =
       input.destinatarioReferencia !== undefined &&
       input.destinatarioReferencia !== null &&
@@ -100,14 +196,33 @@ export class NotificacionRepository {
         ? String(input.destinatarioReferencia).trim()
         : null;
 
+    const tituloBd = input.titulo ?? "Solicitud de Ausencia";
+    const mensajeBd =
+      input.mensaje ?? "Su solicitud ha sido enviada para Revisión.";
+
     const [result] = await pool.query<ResultSetHeader>(sql, [
       input.solicitudId,
-      input.tipoSolicitud ?? "SOLICITUD",
+      tipoSolicitud,
       input.destinatarioTipo,
       referenciaLimpia,
-      input.titulo,
-      input.mensaje,
+      tituloBd,
+      mensajeBd,
     ]);
+
+    if (input.enviarCorreo !== false && input.destinatarioTipo === "EMPLEADO") {
+      try {
+        await this.enviarCorreoColaborador({
+          destinatarioReferencia: referenciaLimpia,
+          colaboradorNombre: input.colaboradorNombre,
+          urlProceso: input.urlProceso,
+        });
+      } catch (error) {
+        console.error(
+          "[NotificacionRepository] Error enviando correo al colaborador:",
+          error
+        );
+      }
+    }
 
     return result.insertId;
   }

@@ -11,6 +11,15 @@ import { generarReporteGeneralZip } from "../service/generarReporteGeneralZip.ts
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
+interface FilaAusenciaNormalizada {
+  fecha: string;
+  horario: string;
+  dias: number;
+  cantidadTexto: string;
+  tipoPermiso: string;
+  motivo: string;
+}
+
 export class SolicitudController {
   private readonly registroService: RegistroVacacionesService;
   private readonly notificacionService: NotificacionAusenciaService;
@@ -55,7 +64,177 @@ export class SolicitudController {
     return 0;
   }
 
+  private formatearFechaLegible(valor: unknown): string {
+    if (!valor) return "";
+
+    if (valor instanceof Date && !Number.isNaN(valor.getTime())) {
+      const d = String(valor.getUTCDate()).padStart(2, "0");
+      const m = String(valor.getUTCMonth() + 1).padStart(2, "0");
+      const y = valor.getUTCFullYear();
+      return `${d}/${m}/${y}`;
+    }
+
+    const texto = String(valor).trim();
+    if (!texto) return "";
+
+    const ddMmYyyy = texto.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})$/);
+    if (ddMmYyyy) {
+      return `${ddMmYyyy[1].padStart(2, "0")}/${ddMmYyyy[2].padStart(2, "0")}/${ddMmYyyy[3]}`;
+    }
+
+    const iso = texto.match(/^(\d{4})-(\d{2})-(\d{2})/);
+    if (iso) return `${iso[3]}/${iso[2]}/${iso[1]}`;
+
+    return texto;
+  }
+
+  private obtenerListaFilas(raw: Record<string, any>): any[] {
+    const listas = [
+      raw.detalle_ausencias,
+      raw.detalleAusencias,
+      raw.ausencias,
+      raw.dias_detalle,
+      raw.detalle,
+      raw.filas,
+      raw.fechas,
+    ];
+
+    for (const lista of listas) {
+      if (Array.isArray(lista) && lista.length > 0) {
+        return lista;
+      }
+      if (typeof lista === "string" && lista.trim().startsWith("[")) {
+        try {
+          const parsed = JSON.parse(lista);
+          if (Array.isArray(parsed) && parsed.length > 0) {
+            return parsed;
+          }
+        } catch {
+          // Ignorar JSON inválido
+        }
+      }
+    }
+
+    return [];
+  }
+
+  private normalizarFilasAusencia(raw: Record<string, any>): FilaAusenciaNormalizada[] {
+    const filasRaw = this.obtenerListaFilas(raw);
+    const tipoDefault = String(
+      raw.tipo_ausencia ?? raw.tipoAusencia ?? "Vacaciones"
+    ).trim();
+    const motivoDefault = String(raw.motivo ?? "—").trim();
+
+    return filasRaw
+      .map((item: any, idx: number): FilaAusenciaNormalizada | null => {
+        if (typeof item === "string") {
+          const fecha = this.formatearFechaLegible(item);
+          if (!fecha) return null;
+          return {
+            fecha,
+            horario: "Jornada completa (07:00 - 16:00)",
+            dias: 1,
+            cantidadTexto: "1 día",
+            tipoPermiso: tipoDefault || "Vacaciones",
+            motivo: motivoDefault || "—",
+          };
+        }
+
+        if (!item || typeof item !== "object") return null;
+
+        const fecha = this.formatearFechaLegible(
+          item.fecha_ausencia ??
+            item.fechaAusencia ??
+            item.fecha_disfrute ??
+            item.fecha ??
+            ""
+        );
+        if (!fecha) return null;
+
+        const horario = String(
+          item.horario_ausencia ??
+            item.horarioAusencia ??
+            item.horario ??
+            item.jornada ??
+            "Jornada completa (07:00 - 16:00)"
+        ).trim();
+
+        const unidad = String(
+          item.unidad_tiempo ?? item.unidadTiempo ?? "días"
+        )
+          .trim()
+          .toLowerCase();
+        const esHoras = unidad.startsWith("hora");
+
+        const cantRaw =
+          item.cantidad_solicitada ??
+          item.cantidadSolicitada ??
+          item.dias_tomados ??
+          item.diasTomados ??
+          item.dias ??
+          item.horas ??
+          item.numero_dias_horas ??
+          null;
+
+        const numCant = this.extraerNumeroPositivo(cantRaw);
+        const descTexto = String(
+          item.dias_horas_solicitadas ?? item.diasHorasSolicitadas ?? ""
+        ).trim();
+
+        const esMediaJornada =
+          numCant === 0.5 ||
+          (esHoras && numCant === 4) ||
+          /media\s*jornada|medio\s*d[ií]a|0\.5|0,5|4\s*horas|08:00\s*[-–a]\s*12:00|13:00\s*[-–a]\s*17:00/i.test(
+            `${horario} ${descTexto}`
+          );
+
+        const dias = esMediaJornada
+          ? 0.5
+          : numCant > 0
+            ? esHoras
+              ? Number((numCant / 8).toFixed(2))
+              : numCant
+            : 1;
+
+        const cantidadTexto =
+          descTexto ||
+          (esMediaJornada
+            ? "0.5 días (4 horas)"
+            : numCant > 0
+              ? `${numCant} ${esHoras ? (numCant === 1 ? "hora" : "horas") : numCant === 1 ? "día" : "días"}`
+              : `${dias} ${dias === 1 ? "día" : "días"}`);
+
+        const tipoPermiso = String(
+          item.tipo_permiso ??
+            item.tipoPermiso ??
+            item.tipo_ausencia ??
+            tipoDefault ??
+            "Vacaciones"
+        ).trim();
+
+        const motivo = String(
+          item.motivo ?? motivoDefault ?? "—"
+        ).trim();
+
+        return {
+          fecha: fecha || `Fecha #${idx + 1}`,
+          horario: horario || "—",
+          dias,
+          cantidadTexto,
+          tipoPermiso: tipoPermiso || "Vacaciones",
+          motivo: motivo || "—",
+        };
+      })
+      .filter((x): x is FilaAusenciaNormalizada => x !== null);
+  }
+
   private extraerDiasTomados(raw: Record<string, any>): number {
+    const filas = this.normalizarFilasAusencia(raw);
+    if (filas.length > 0) {
+      const suma = filas.reduce((acc, f) => acc + f.dias, 0);
+      if (suma > 0) return Number(suma.toFixed(2));
+    }
+
     const candidatos = [
       raw.dias_tomados,
       raw.diasTomados,
@@ -75,50 +254,19 @@ export class SolicitudController {
       if (n > 0) return n;
     }
 
-    const listas = [
-      raw.detalle_ausencias,
-      raw.detalleAusencias,
-      raw.ausencias,
-      raw.dias_detalle,
-      raw.detalle,
-      raw.filas,
-    ];
-
-    for (const lista of listas) {
-      if (Array.isArray(lista) && lista.length > 0) {
-        const suma = lista.reduce((acc: number, item: any) => {
-          if (typeof item === "number") {
-            return Number.isFinite(item) && item > 0 ? acc + item : acc;
-          }
-          if (typeof item === "string") {
-            const n = this.extraerNumeroPositivo(item);
-            return acc + (n > 0 ? n : 1);
-          }
-          if (item && typeof item === "object") {
-            const rawDiasItem =
-              item.dias_tomados ??
-              item.diasTomados ??
-              item.dias ??
-              item.cantidad ??
-              item.total_dias ??
-              item.horas ??
-              item.dias_horas_solicitadas ??
-              item.numero_dias_horas ??
-              1;
-            const diasItem = this.extraerNumeroPositivo(rawDiasItem);
-            return acc + (diasItem > 0 ? diasItem : 1);
-          }
-          return acc + 1;
-        }, 0);
-
-        if (suma > 0) return suma;
-      }
-    }
-
     return 0;
   }
 
   private obtenerFechaDisfrute(raw: Record<string, any>): string {
+    const filas = this.normalizarFilasAusencia(raw);
+    if (filas.length > 0) {
+      return filas
+        .map((f) =>
+          f.dias === 0.5 ? `${f.fecha} (${f.horario}, 0.5 día)` : f.fecha
+        )
+        .join(", ");
+    }
+
     const candidatos = [
       raw.fecha_disfrute,
       raw.fechaDisfrute,
@@ -129,35 +277,48 @@ export class SolicitudController {
     ];
 
     for (const c of candidatos) {
+      if (Array.isArray(c) && c.length > 0) {
+        const unido = c
+          .map((x) => this.formatearFechaLegible(x))
+          .filter(Boolean)
+          .join(", ");
+        if (unido) return unido;
+      }
       if (typeof c === "string" && c.trim()) {
         return c.trim();
-      }
-    }
-
-    const listas = [raw.detalle_ausencias, raw.detalleAusencias, raw.ausencias];
-    for (const lista of listas) {
-      if (
-        Array.isArray(lista) &&
-        lista.length > 0 &&
-        lista[0] &&
-        typeof lista[0] === "object"
-      ) {
-        const fila = lista[0];
-        const f =
-          fila.fecha_ausencia ??
-          fila.fecha_disfrute ??
-          fila.fechaAusencia ??
-          fila.fecha ??
-          "";
-        if (String(f).trim()) {
-          return String(f).trim();
-        }
       }
     }
 
     return typeof raw.fecha_solicitud === "string"
       ? raw.fecha_solicitud.trim()
       : "";
+  }
+
+  private incrustarDetalleEnObservaciones(
+    obsActual: unknown,
+    filas: FilaAusenciaNormalizada[]
+  ): string {
+    const baseLimpia = String(obsActual ?? "")
+      .replace(/\[FECHAS_DETALLE:[\s\S]*?\]/g, "")
+      .trim();
+
+    if (filas.length === 0) {
+      return baseLimpia;
+    }
+
+    const jsonCompacto = JSON.stringify(
+      filas.map((f) => ({
+        fecha: f.fecha,
+        horario: f.horario,
+        dias: f.dias,
+        cantidadTexto: f.cantidadTexto,
+        tipoPermiso: f.tipoPermiso,
+        motivo: f.motivo,
+      }))
+    );
+
+    const marcador = `[FECHAS_DETALLE:${jsonCompacto}]`;
+    return baseLimpia ? `${baseLimpia} ${marcador}` : marcador;
   }
 
   private normalizarPayload(body: any): Record<string, any> {
@@ -175,6 +336,8 @@ export class SolicitudController {
     delete raw.firma_gh;
     delete raw.firma_gestion_humana;
 
+    const filas = this.normalizarFilasAusencia(raw);
+
     const diasTomados = this.extraerDiasTomados(raw);
     if (diasTomados > 0) {
       raw.dias_tomados = diasTomados;
@@ -184,8 +347,16 @@ export class SolicitudController {
     }
 
     const fechaDisfrute = this.obtenerFechaDisfrute(raw);
-    if (fechaDisfrute && !raw.fecha_disfrute) {
+    if (fechaDisfrute) {
       raw.fecha_disfrute = fechaDisfrute;
+      raw.fechaDisfrute = fechaDisfrute;
+    }
+
+    if (filas.length > 0) {
+      raw.observaciones = this.incrustarDetalleEnObservaciones(
+        raw.observaciones,
+        filas
+      );
     }
 
     const empId = Number(raw.empleado_id ?? raw.empleadoId ?? 0);
@@ -218,6 +389,13 @@ export class SolicitudController {
         ...(payload ?? {}),
       };
 
+      const fechaUnificadaFinal =
+        this.obtenerFechaDisfrute(fuente) ||
+        String(fuente["fecha_disfrute"] ?? fuente["fechaDisfrute"] ?? "").trim();
+
+      const diasFinales =
+        this.extraerDiasTomados(fuente) || fuente["dias_tomados"] || null;
+
       const solicitudId =
         Number(
           creadoObj["id"] ??
@@ -234,7 +412,7 @@ export class SolicitudController {
             nombre_colaborador:
               fuente["nombre_colaborador"] ?? fuente["nombre_solicitante"],
             fecha_solicitud:
-              fuente["fecha_solicitud"] ?? fuente["fecha_disfrute"],
+              fuente["fecha_solicitud"] ?? fechaUnificadaFinal,
             sucursal: fuente["sucursal"],
             cargo: fuente["cargo"],
             detalle_ausencias: fuente["detalle_ausencias"],
@@ -302,11 +480,8 @@ export class SolicitudController {
               String(
                 fuente["tipo_ausencia"] ?? fuente["tipoAusencia"] ?? "Vacaciones"
               ).trim() || "Vacaciones",
-            fechaDisfrute:
-              String(
-                fuente["fecha_disfrute"] ?? fuente["fechaDisfrute"] ?? ""
-              ).trim() || null,
-            diasTomados: fuente["dias_tomados"] ?? null,
+            fechaDisfrute: fechaUnificadaFinal || null,
+            diasTomados: diasFinales,
             jefeNombre:
               String(
                 fuente["nombre_jefe_inmediato"] ?? fuente["jefe_inmediato"] ?? ""

@@ -1,5 +1,6 @@
 import { pool } from "../config/database.ts";
 import type { ResultSetHeader, RowDataPacket } from "mysql2/promise";
+import { CorreoService } from "./CorreoService.ts";
 
 export type RolNotificacion =
   | "jefe_inmediato"
@@ -18,9 +19,12 @@ export interface CrearNotificacionesSolicitudInput {
   nombre_gerente_general?: string;
   codigo_gerente_general?: string;
   detalle_resumen?: string;
+  url_proceso?: string;
 }
 
 export class NotificacionAusenciaService {
+  private correoService = new CorreoService();
+
   private normalizarTexto(valor: unknown): string {
     return String(valor ?? "")
       .normalize("NFD")
@@ -28,6 +32,55 @@ export class NotificacionAusenciaService {
       .replace(/\s+/g, " ")
       .trim()
       .toLowerCase();
+  }
+
+  private extraerCorreoFila(row?: RowDataPacket | null): string | null {
+    if (!row) return null;
+    const candidato =
+      row.correo ??
+      row.email ??
+      row.correo_electronico ??
+      row.correo_institucional ??
+      row.correo_personal ??
+      row.correo_trabajo;
+
+    const limpio = String(candidato ?? "").trim();
+    return limpio && limpio.includes("@") ? limpio : null;
+  }
+
+  private async obtenerCorreoSolicitante(
+    codigoSolicitante: string,
+    nombreSolicitante: string
+  ): Promise<string | null> {
+    const codigo = String(codigoSolicitante ?? "").trim();
+    const nombre = String(nombreSolicitante ?? "").trim();
+
+    try {
+      if (codigo) {
+        const [porCodigo] = await pool.query<RowDataPacket[]>(
+          `SELECT * FROM empleados WHERE TRIM(codigo_empleado) = ? LIMIT 1`,
+          [codigo]
+        );
+        const correoCodigo = this.extraerCorreoFila(porCodigo?.[0]);
+        if (correoCodigo) return correoCodigo;
+      }
+
+      if (nombre) {
+        const [porNombre] = await pool.query<RowDataPacket[]>(
+          `SELECT * FROM empleados WHERE LOWER(TRIM(nombre_completo)) = LOWER(TRIM(?)) LIMIT 1`,
+          [nombre]
+        );
+        const correoNombre = this.extraerCorreoFila(porNombre?.[0]);
+        if (correoNombre) return correoNombre;
+      }
+    } catch (error) {
+      console.error(
+        "[NotificacionAusenciaService] Error consultando correo del solicitante:",
+        error
+      );
+    }
+
+    return null;
   }
 
   async crearNotificacionesParaSolicitud(
@@ -99,6 +152,29 @@ export class NotificacionAusenciaService {
         mensajeBase,
       ]
     );
+
+    try {
+      const correoSolicitante = await this.obtenerCorreoSolicitante(
+        codigoSol,
+        nombreSol
+      );
+      if (correoSolicitante) {
+        await this.correoService.enviarSolicitudAusenciaRevision({
+          para: correoSolicitante,
+          nombreColaborador: nombreSol || codigoSol,
+          urlProceso: input.url_proceso,
+        });
+      } else {
+        console.warn(
+          `[NotificacionAusenciaService] No se encontró correo para solicitante="${nombreSol}" (${codigoSol})`
+        );
+      }
+    } catch (error) {
+      console.error(
+        "[NotificacionAusenciaService] Error enviando correo de revisión al colaborador:",
+        error
+      );
+    }
 
     return [result.insertId];
   }

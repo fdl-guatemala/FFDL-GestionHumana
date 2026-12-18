@@ -677,7 +677,7 @@ export class ProcesoVacacionesComponent implements OnInit {
 
   private perteneceAlUsuarioActual(item: SolicitudVacacionProceso): boolean {
     const u: any = this.usuario();
-    if (!u) return true;
+    if (!u) return false;
 
     const idsUsuario = new Set(
       [u?.empleado_id, u?.id]
@@ -705,7 +705,7 @@ export class ProcesoVacacionesComponent implements OnInit {
       codigosUsuario.size === 0 &&
       nombresUsuario.length === 0
     ) {
-      return true;
+      return false;
     }
 
     const idItem = Number(item.empleado_id ?? 0);
@@ -988,7 +988,7 @@ export class ProcesoVacacionesComponent implements OnInit {
           const lista: SolicitudVacacionProceso[] = rawLista
             .map((item: any) => this.normalizarItem(item))
             .filter((item: SolicitudVacacionProceso) =>
-              esGh || this.perteneceAlUsuarioActual(item)
+              esGh ? true : this.perteneceAlUsuarioActual(item)
             );
           this.solicitudes.set(lista);
 
@@ -1019,88 +1019,38 @@ export class ProcesoVacacionesComponent implements OnInit {
         },
         error: () => {
           this.cargando.set(false);
-          this.errorMensaje.set(
-            'No se pudieron cargar las solicitudes desde el servidor.'
-          );
+          this.errorMensaje.set('No se pudieron cargar las solicitudes.');
         },
       });
   }
 
   seleccionarSolicitud(item: SolicitudVacacionProceso): void {
     this.solicitudSeleccionada.set(item);
-    this.mostrarPanelEvidencia.set(false);
-    this.estadoFeedback.set('');
     this.errorMensaje.set('');
+    this.estadoFeedback.set('');
+  }
 
-    const idNum = Number(item.id);
-    if (Number.isInteger(idNum) && idNum > 0) {
-      this.seleccionarPorIdSiExiste(idNum);
-    }
+  cambiarFiltroEstado(estado: string): void {
+    this.filtroEstado.set(estado);
   }
 
   alternarPanelEvidencia(): void {
-    this.errorMensaje.set('');
-    this.estadoFeedback.set('');
     this.mostrarPanelEvidencia.update((v) => !v);
-  }
-
-  aprobarEvidencia(): void {
-    const actual = this.solicitudSeleccionada();
-    const id = Number(actual?.id ?? 0);
-    if (!actual || !id) return;
-
     this.errorMensaje.set('');
     this.estadoFeedback.set('');
-
-    const actualizada: SolicitudVacacionProceso = {
-      ...actual,
-      estado_jefe: 'Aprobado',
-      estado_evidencia: 'Aprobada',
-      evidencia_aprobada: true,
-      estado: actual.estado === 'Aprobada' ? 'Aprobada' : 'En revisión',
-      etapa_actual: 4,
-    };
-
-    this.solicitudSeleccionada.set(actualizada);
-    this.solicitudes.update((prev) =>
-      prev.map((s) => (Number(s.id) === id ? actualizada : s))
-    );
-    this.estadoFeedback.set(
-      'Evidencia marcada como aprobada para continuar con la validación.'
-    );
   }
 
   onArchivoEvidenciaSeleccionado(event: Event): void {
-    this.errorMensaje.set('');
     const input = event.target as HTMLInputElement;
-    const files = input?.files ? Array.from(input.files).slice(0, 6) : [];
-    if (files.length === 0) {
-      this.evidenciaArchivos = [];
-      this.evidenciaArchivoNombre = '';
-      this.evidenciaArchivoTipo = '';
-      this.evidenciaBase64 = null;
-      return;
-    }
-
-    const maxBytes = 5 * 1024 * 1024;
-    const archivoPesado = files.find((f) => f.size > maxBytes);
-    if (archivoPesado) {
-      input.value = '';
-      this.evidenciaArchivos = [];
-      this.evidenciaArchivoNombre = '';
-      this.evidenciaArchivoTipo = '';
-      this.evidenciaBase64 = null;
-      this.errorMensaje.set(
-        `El archivo "${archivoPesado.name}" supera el límite de 5 MB.`
-      );
-      return;
-    }
-
+    const files = input?.files ? Array.from(input.files) : [];
     this.evidenciaArchivos = files;
     this.evidenciaArchivoNombre = files.map((f) => f.name).join(', ');
-    this.evidenciaArchivoTipo = files[0].type || 'application/octet-stream';
-    if (!this.evidenciaNombre.trim()) {
-      this.evidenciaNombre = files[0].name;
+    this.evidenciaArchivoTipo = files[0]?.type ?? '';
+
+    const primero = files[0];
+    if (!primero) {
+      this.evidenciaBase64 = null;
+      return;
     }
 
     const reader = new FileReader();
@@ -1108,218 +1058,184 @@ export class ProcesoVacacionesComponent implements OnInit {
       this.evidenciaBase64 =
         typeof reader.result === 'string' ? reader.result : null;
     };
-    reader.onerror = () => {
-      this.errorMensaje.set('No se pudo leer el documento seleccionado.');
-    };
-    reader.readAsDataURL(files[0]);
-  }
-
-  private limpiarFormularioEvidencia(): void {
-    this.evidenciaNombre = '';
-    this.evidenciaUrl = '';
-    this.evidenciaObservaciones = '';
-    this.evidenciaArchivos = [];
-    this.evidenciaArchivoNombre = '';
-    this.evidenciaArchivoTipo = '';
-    this.evidenciaBase64 = null;
-    this.sinEvidenciaAdjunta = false;
-    this.mostrarPanelEvidencia.set(false);
+    reader.readAsDataURL(primero);
   }
 
   enviarEvidenciaAGestionHumana(): void {
-    const actual = this.solicitudSeleccionada();
-    const id = Number(actual?.id ?? 0);
-    if (!actual || !id || this.enviandoEvidencia()) return;
-
-    const u: any = this.usuario();
-    const remitente =
-      u?.nombre_completo ||
-      u?.nombre ||
-      actual.nombre_colaborador ||
-      'Colaborador';
-
-    const usuarioId = Number(u?.id ?? u?.usuario_id ?? 0) || null;
-    const obsTexto =
-      this.evidenciaObservaciones.trim() ||
-      this.evidenciaNombre.trim() ||
-      this.evidenciaUrl.trim() ||
-      '';
+    const det = this.solicitudSeleccionada();
+    const id = Number(det?.id ?? 0);
+    if (!det || !id || this.enviandoEvidencia()) return;
 
     this.enviandoEvidencia.set(true);
     this.errorMensaje.set('');
     this.estadoFeedback.set('');
 
-    const peticion$ =
-      this.evidenciaArchivos.length > 0
-        ? (() => {
-            const formData = new FormData();
-            for (const archivo of this.evidenciaArchivos) {
-              formData.append('evidencias', archivo, archivo.name);
-            }
-            if (obsTexto) {
-              formData.append('observacion', obsTexto);
-            }
-            if (usuarioId) {
-              formData.append('subido_por_usuario_id', String(usuarioId));
-            }
-            formData.append('enviado_por', remitente);
-            return this.http.post<any>(
-              `${this.apiUrl}/vacaciones/${id}/evidencias`,
-              formData
-            );
-          })()
-        : this.http.post<any>(`${this.apiUrl}/vacaciones/${id}/evidencias`, {
-            evidencia_nombre: this.evidenciaNombre.trim() || null,
-            evidencia_url: this.evidenciaUrl.trim() || null,
-            evidencia_base64: this.evidenciaBase64 || null,
-            sin_evidencia_adjunta: this.sinEvidenciaAdjunta,
-            observacion: obsTexto || null,
-            subido_por_usuario_id: usuarioId,
-            enviado_por: remitente,
-          });
-
-    peticion$.subscribe({
-      next: () => {
-        this.enviandoEvidencia.set(false);
-        this.limpiarFormularioEvidencia();
-
-        const actualizada: SolicitudVacacionProceso = {
-          ...actual,
-          estado_evidencia: 'Enviada',
-          etapa_actual: 4,
-          estado: actual.estado === 'Aprobada' ? 'Aprobada' : 'En revisión',
-        };
-
-        this.solicitudSeleccionada.set(actualizada);
-        this.solicitudes.update((prev) =>
-          prev.map((s) => (Number(s.id) === id ? actualizada : s))
-        );
-        this.estadoFeedback.set(
-          'Evidencia enviada a Gestión Humana correctamente.'
-        );
-        this.cargarSolicitudes();
-      },
-      error: (err) => {
-        this.enviandoEvidencia.set(false);
-        this.errorMensaje.set(
-          err?.error?.message ||
-            err?.error?.error ||
-            'No se pudo enviar la evidencia a Gestión Humana.'
-        );
-      },
-    });
-  }
-
-  aprobarComoJefeInmediato(): void {
-    const actual = this.solicitudSeleccionada();
-    const id = Number(actual?.id ?? 0);
-    if (!actual || !id || this.procesandoAprobacion()) return;
-
-    const u: any = this.usuario();
-    const aprobador =
-      this.firmaTextoAprobacion.trim() ||
-      u?.nombre_completo ||
-      u?.nombre ||
-      'Jefe Inmediato';
-
-    const obs = this.observacionesAprobacion.trim();
-
-    this.procesandoAprobacion.set(true);
-    this.errorMensaje.set('');
-    this.estadoFeedback.set('');
-
-    const payload = {
-      accion: 'aprobar_jefe',
-      estado: 'En revisión',
-      estado_jefe: 'Aprobado',
-      firma_jefe: aprobador,
-      aprobado_por_jefe: aprobador,
-      observaciones: obs || actual.observaciones || '',
-    };
+    const formData = new FormData();
+    formData.append('sin_evidencia', String(this.sinEvidenciaAdjunta));
+    if (this.evidenciaNombre.trim()) {
+      formData.append('evidencia_nombre', this.evidenciaNombre.trim());
+    }
+    if (this.evidenciaUrl.trim()) {
+      formData.append('evidencia_url', this.evidenciaUrl.trim());
+    }
+    if (this.evidenciaObservaciones.trim()) {
+      formData.append('observaciones', this.evidenciaObservaciones.trim());
+    }
+    if (this.evidenciaBase64) {
+      formData.append('evidencia_base64', this.evidenciaBase64);
+    }
+    for (const archivo of this.evidenciaArchivos) {
+      formData.append('archivos', archivo, archivo.name);
+    }
 
     this.http
-      .put<any>(`${this.apiUrl}/vacaciones/${id}/aprobar`, payload)
-      .pipe(
-        catchError(() =>
-          this.http.patch<any>(`${this.apiUrl}/vacaciones/${id}`, payload)
-        )
-      )
+      .post<any>(`${this.apiUrl}/vacaciones/${id}/evidencias`, formData)
       .subscribe({
         next: () => {
-          this.procesandoAprobacion.set(false);
-          this.firmaTextoAprobacion = '';
-          this.observacionesAprobacion = '';
+          this.enviandoEvidencia.set(false);
+          this.mostrarPanelEvidencia.set(false);
+          this.evidenciaNombre = '';
+          this.evidenciaUrl = '';
+          this.evidenciaObservaciones = '';
+          this.evidenciaArchivos = [];
+          this.evidenciaArchivoNombre = '';
+          this.evidenciaArchivoTipo = '';
+          this.evidenciaBase64 = null;
+          this.sinEvidenciaAdjunta = false;
           this.estadoFeedback.set(
-            `Solicitud #${id} aprobada como Jefe Inmediato.`
+            'Evidencia enviada a Gestión Humana correctamente.'
           );
           this.cargarSolicitudes();
         },
         error: (err) => {
-          this.procesandoAprobacion.set(false);
+          this.enviandoEvidencia.set(false);
           this.errorMensaje.set(
-            err?.error?.message ||
-              err?.error?.error ||
-              'No se pudo registrar la aprobación del Jefe Inmediato.'
+            err?.error?.mensaje ||
+              err?.error?.message ||
+              'No se pudo enviar la evidencia.'
           );
         },
       });
   }
 
-  aprobarComoGestionHumana(): void {
-    const actual = this.solicitudSeleccionada();
-    const id = Number(actual?.id ?? 0);
-    if (!actual || !id || this.procesandoAprobacion()) return;
-
-    const u: any = this.usuario();
-    const aprobador =
-      this.firmaTextoAprobacion.trim() ||
-      u?.nombre_completo ||
-      u?.nombre ||
-      'Gestión Humana';
-
-    const obs = this.observacionesAprobacion.trim();
+  aprobarEvidencia(): void {
+    const det = this.solicitudSeleccionada();
+    const id = Number(det?.id ?? 0);
+    if (!det || !id || this.procesandoAprobacion()) return;
 
     this.procesandoAprobacion.set(true);
     this.errorMensaje.set('');
     this.estadoFeedback.set('');
 
-    const payload = {
-      accion: 'aprobar_gh',
-      estado: 'Aprobada',
-      estado_jefe: 'Aprobado',
-      estado_evidencia:
-        actual.estado_evidencia === 'Pendiente'
-          ? 'Enviada'
-          : actual.estado_evidencia,
-      estado_gh: 'Aprobado',
-      firma_gh: aprobador,
-      aprobado_por_gh: aprobador,
-      observaciones: obs || actual.observaciones || '',
-    };
-
     this.http
-      .put<any>(`${this.apiUrl}/vacaciones/${id}/aprobar`, payload)
-      .pipe(
-        catchError(() =>
-          this.http.patch<any>(`${this.apiUrl}/vacaciones/${id}`, payload)
-        )
-      )
+      .patch<any>(`${this.apiUrl}/vacaciones/${id}`, {
+        estado_evidencia: 'Aprobada',
+        evidencia_aprobada: true,
+      })
       .subscribe({
         next: () => {
           this.procesandoAprobacion.set(false);
-          this.firmaTextoAprobacion = '';
-          this.observacionesAprobacion = '';
-          this.estadoFeedback.set(
-            `Solicitud #${id} aprobada definitivamente por Gestión Humana.`
-          );
+          this.estadoFeedback.set('Evidencia aprobada.');
           this.cargarSolicitudes();
         },
         error: (err) => {
           this.procesandoAprobacion.set(false);
           this.errorMensaje.set(
-            err?.error?.message ||
-              err?.error?.error ||
-              'No se pudo registrar la aprobación de Gestión Humana.'
+            err?.error?.mensaje ||
+              err?.error?.message ||
+              'No se pudo aprobar la evidencia.'
+          );
+        },
+      });
+  }
+
+  aprobarComoJefeInmediato(): void {
+    this.aprobarSolicitud('jefe');
+  }
+
+  aprobarComoGestionHumana(): void {
+    this.aprobarSolicitud('gh');
+  }
+
+  aprobarSolicitud(tipo: 'jefe' | 'gh'): void {
+    const det = this.solicitudSeleccionada();
+    const id = Number(det?.id ?? 0);
+    if (!det || !id || this.procesandoAprobacion()) return;
+
+    const u: any = this.usuario();
+    const aprobadoPor =
+      String(
+        u?.nombre_completo ?? u?.nombre ?? u?.nombre_empleados ?? u?.usuario ?? ''
+      ).trim() || (tipo === 'gh' ? 'Gestión Humana' : 'Jefe Inmediato');
+
+    this.procesandoAprobacion.set(true);
+    this.errorMensaje.set('');
+    this.estadoFeedback.set('');
+
+    const endpoint =
+      tipo === 'gh'
+        ? `${this.apiUrl}/vacaciones/${id}/aprobar-gh`
+        : `${this.apiUrl}/vacaciones/${id}/aprobar-jefe`;
+
+    this.http
+      .post<any>(endpoint, {
+        aprobado_por: aprobadoPor,
+        observaciones: this.observacionesAprobacion.trim(),
+        firma_texto: this.firmaTextoAprobacion.trim() || aprobadoPor,
+      })
+      .subscribe({
+        next: () => {
+          this.procesandoAprobacion.set(false);
+          this.observacionesAprobacion = '';
+          this.firmaTextoAprobacion = '';
+          this.estadoFeedback.set('Solicitud aprobada correctamente.');
+          this.cargarSolicitudes();
+        },
+        error: (err) => {
+          this.procesandoAprobacion.set(false);
+          this.errorMensaje.set(
+            err?.error?.mensaje ||
+              err?.error?.message ||
+              'No se pudo aprobar la solicitud.'
+          );
+        },
+      });
+  }
+
+  rechazarSolicitud(): void {
+    const det = this.solicitudSeleccionada();
+    const id = Number(det?.id ?? 0);
+    if (!det || !id || this.procesandoAprobacion()) return;
+
+    const u: any = this.usuario();
+    const rechazadoPor =
+      String(
+        u?.nombre_completo ?? u?.nombre ?? u?.nombre_empleados ?? u?.usuario ?? ''
+      ).trim() || 'Revisor';
+
+    this.procesandoAprobacion.set(true);
+    this.errorMensaje.set('');
+    this.estadoFeedback.set('');
+
+    this.http
+      .post<any>(`${this.apiUrl}/vacaciones/${id}/rechazar`, {
+        rechazado_por: rechazadoPor,
+        motivo_rechazo: this.observacionesAprobacion.trim() || 'Rechazada',
+        observaciones: this.observacionesAprobacion.trim() || 'Rechazada',
+      })
+      .subscribe({
+        next: () => {
+          this.procesandoAprobacion.set(false);
+          this.observacionesAprobacion = '';
+          this.estadoFeedback.set('Solicitud rechazada.');
+          this.cargarSolicitudes();
+        },
+        error: (err) => {
+          this.procesandoAprobacion.set(false);
+          this.errorMensaje.set(
+            err?.error?.mensaje ||
+              err?.error?.message ||
+              'No se pudo rechazar la solicitud.'
           );
         },
       });
