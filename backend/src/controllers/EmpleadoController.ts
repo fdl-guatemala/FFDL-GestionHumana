@@ -56,14 +56,25 @@ export class EmpleadoController {
 
   obtenerPorId = async (req: Request, res: Response): Promise<void> => {
     try {
-      const id = Number(req.params.id);
-      if (!Number.isInteger(id) || id <= 0) {
-        res.status(400).json({ message: "ID de empleado inválido" });
+      const raw = String(req.params.id ?? "").trim();
+      if (!raw) {
+        res.status(400).json({ message: "ID o código de empleado inválido" });
         return;
       }
 
-      const empleado = await this.empleadoService.obtenerEmpleado(id);
-      res.status(200).json(empleado);
+      const id = Number(raw);
+      if (Number.isInteger(id) && id > 0) {
+        try {
+          const empleado = await this.empleadoService.obtenerEmpleado(id);
+          res.status(200).json(empleado);
+          return;
+        } catch {
+          // Si no coincide como ID primario, intenta buscarlo como codigo_empleado
+        }
+      }
+
+      const expediente = await this.empleadoService.obtenerMiExpediente(0, raw);
+      res.status(200).json(expediente);
     } catch (error) {
       const mensaje =
         error instanceof Error ? error.message : "Error al buscar empleado";

@@ -14,6 +14,7 @@ import { HttpClient } from '@angular/common/http';
 import { RouterLink } from '@angular/router';
 import { AuthService, type UsuarioSesion } from '../../core/services/auth.services';
 import {
+  cargarQrComoDataUrl,
   obtenerCandidatosQr,
   resolverQrAbsoluto,
   resolverQrPrincipal,
@@ -43,10 +44,23 @@ interface PeriodoVacacionItem {
   periodo_fin?: string;
   fecha_inicio_periodo?: string;
   fecha_fin_periodo?: string;
+  dias_otorgados?: number | string;
   dias_disponibles?: number | string;
   total_dias_gozados?: number | string;
   finiquito_vacaciones?: string;
   estado_finiquito?: string;
+}
+
+export interface PeriodoSelectorItem {
+  id: string;
+  numero: number;
+  etiqueta: string;
+  periodoInicio: string;
+  periodoFin: string;
+  diasOtorgados: number;
+  diasDisponibles: number;
+  totalDiasGozados: number;
+  completado: boolean;
 }
 
 interface EmpleadoApiItem {
@@ -81,6 +95,7 @@ interface EmpleadoApiItem {
   dias_disponibles?: number | string | null;
   saldo_vacaciones?: number | string | null;
   periodos?: PeriodoVacacionItem[];
+  periodos_vacaciones?: PeriodoVacacionItem[];
   historial_periodos?: PeriodoVacacionItem[];
   vacaciones?: PeriodoVacacionItem[] | Record<string, unknown>;
   registro_vacaciones?: PeriodoVacacionItem[];
@@ -144,6 +159,7 @@ export class SolicitarVacacionesComponent implements OnInit, AfterViewInit {
 
   nombreColaborador = '';
   codigoEmpleadoActual = '';
+  fechaIngresoFormateada = '';
   fechaActual = this.obtenerFechaHoyISO();
   fechaActualFormateada = this.formatearFechaDDMMAAAA(this.fechaActual);
 
@@ -175,6 +191,9 @@ export class SolicitarVacacionesComponent implements OnInit, AfterViewInit {
   tipoAviso: 'coordinacion_anticipada' | 'aviso_posterior' | '' = '';
   tipoMotivoEspecial: 'igss' | 'vacaciones' | '' = 'vacaciones';
 
+  periodosVacaciones: PeriodoSelectorItem[] = [];
+  periodoSeleccionadoId = '';
+
   diasDisponiblesVacaciones: number | null = null;
   totalDiasGozadosPeriodoActual = 0;
   periodoActualEtiqueta = '';
@@ -189,7 +208,7 @@ export class SolicitarVacacionesComponent implements OnInit, AfterViewInit {
   sucursalJefeInmediato = '';
   firmaJefeInmediato = '';
 
-  // 3.er QR (Vo. Bo. Lcda. Eva) exclusivo para Samy Josue Ruiz Monzón
+  // 3.er QR (Vo. Bo. Lcda. Eva) exclusivo para Samy Josue Ruiz Monzón (413)
   esColaboradorConTripleQr = false;
   nombreVoBoExtra = 'Eva Maritza Gómez Osorio de Aroche';
   qrVoBoExtraSrc = '';
@@ -212,6 +231,7 @@ export class SolicitarVacacionesComponent implements OnInit, AfterViewInit {
   private ctx: CanvasRenderingContext2D | null = null;
   private dibujandoJefe = false;
   private ctxJefe: CanvasRenderingContext2D | null = null;
+  private periodosFiniquitadosEnSesion = new Set<string>();
 
   ngOnInit(): void {
     this.fechaActualFormateada = this.formatearFechaDDMMAAAA(this.fechaActual);
@@ -227,6 +247,17 @@ export class SolicitarVacacionesComponent implements OnInit, AfterViewInit {
       this.inicializarCanvasFirma();
       this.inicializarCanvasFirmaJefe();
     }, 0);
+  }
+
+  onCambiarPeriodoVacaciones(id: string): void {
+    this.periodoSeleccionadoId = id;
+    const p = this.periodosVacaciones.find((item) => item.id === id);
+    if (!p) return;
+    this.periodoActualEtiqueta = p.etiqueta;
+    this.totalDiasGozadosPeriodoActual = p.totalDiasGozados;
+    this.diasDisponiblesVacaciones = p.diasDisponibles;
+    this.evaluarLimitePeriodoActual();
+    this.cdr.detectChanges();
   }
 
   obtenerMotivosPorTipoPermiso(tipoPermiso?: string): string[] {
@@ -273,6 +304,14 @@ export class SolicitarVacacionesComponent implements OnInit, AfterViewInit {
 
   obtenerFechaHoyDDMMAAAA(): string {
     return this.formatearFechaDDMMAAAA(this.obtenerFechaHoyISO());
+  }
+
+  private obtenerFechaHoyISO(): string {
+    const hoy = new Date();
+    const anio = hoy.getFullYear();
+    const mes = String(hoy.getMonth() + 1).padStart(2, '0');
+    const dia = String(hoy.getDate()).padStart(2, '0');
+    return `${anio}-${mes}-${dia}`;
   }
 
   establecerQrs(colaboradorSrc?: string | null, jefeSrc?: string | null): void {
@@ -575,12 +614,24 @@ export class SolicitarVacacionesComponent implements OnInit, AfterViewInit {
     }
   }
 
+  private calcularDiasSolicitadosVacaciones(): number {
+    return (this.filas ?? []).reduce((acc, fila) => {
+      if (fila.tipo_permiso !== 'Vacaciones') return acc;
+      const cant = Number(fila.cantidad_solicitada) || 0;
+      return acc + (fila.unidad_tiempo === 'horas' ? cant / 8 : cant);
+    }, 0);
+  }
+
   private periodoCumplio15Dias(): boolean {
     const gozados = Number(this.totalDiasGozadosPeriodoActual || 0);
     const disponibles =
       this.diasDisponiblesVacaciones !== null && this.diasDisponiblesVacaciones !== undefined
         ? Number(this.diasDisponiblesVacaciones)
         : this.limiteDiasPeriodo;
+    const solicitados = this.calcularDiasSolicitadosVacaciones();
+    if (disponibles > 0 && solicitados <= disponibles) {
+      return false;
+    }
     return gozados >= this.limiteDiasPeriodo || disponibles <= 0;
   }
 
@@ -860,63 +911,122 @@ export class SolicitarVacacionesComponent implements OnInit, AfterViewInit {
     return Number.isFinite(num) ? num : null;
   }
 
-  private seleccionarPeriodoRelevante(lista: unknown): PeriodoVacacionItem | null {
-    if (!Array.isArray(lista) || lista.length === 0) return null;
-    const periodos = lista.filter(
-      (item): item is PeriodoVacacionItem => Boolean(item && typeof item === 'object')
+  private mapearPeriodos(lista: unknown): PeriodoSelectorItem[] {
+    if (!Array.isArray(lista)) return [];
+    return lista
+      .filter((item): item is PeriodoVacacionItem => Boolean(item && typeof item === 'object'))
+      .map((p, idx) => {
+        const iniRaw = p.periodo_inicio ?? p.fecha_inicio_periodo ?? '';
+        const finRaw = p.periodo_fin ?? p.fecha_fin_periodo ?? '';
+        const iniFmt = this.formatearFechaDDMMAAAA(iniRaw);
+        const finFmt = this.formatearFechaDDMMAAAA(finRaw);
+        const etiqueta = iniFmt && finFmt ? `${iniFmt} al ${finFmt}` : `Período ${idx + 1}`;
+        const otorgados = Number(
+          (this.parsearNumeroSeguro(p.dias_otorgados) ?? this.limiteDiasPeriodo).toFixed(2)
+        );
+        const gozados = Number((this.parsearNumeroSeguro(p.total_dias_gozados) ?? 0).toFixed(2));
+        const disp = Number(
+          (
+            this.parsearNumeroSeguro(p.dias_disponibles) ??
+            Math.max(0, otorgados - gozados)
+          ).toFixed(2)
+        );
+        const estadoTexto = String(p.estado_finiquito ?? p.finiquito_vacaciones ?? '').toLowerCase();
+        const completado =
+          disp <= 0 ||
+          gozados >= otorgados ||
+          estadoTexto.includes('complet') ||
+          estadoTexto.includes('finiquit');
+
+        return {
+          id: String(p.id ?? `${iniRaw}_${finRaw}_${idx}`),
+          numero: idx + 1,
+          etiqueta,
+          periodoInicio: iniFmt,
+          periodoFin: finFmt,
+          diasOtorgados: otorgados,
+          diasDisponibles: disp,
+          totalDiasGozados: gozados,
+          completado,
+        };
+      });
+  }
+
+  private seleccionarPeriodoNoTerminado(
+    lista: PeriodoSelectorItem[]
+  ): PeriodoSelectorItem | null {
+    if (lista.length === 0) return null;
+
+    const pendientesConUso = lista.filter(
+      (p) => !p.completado && Number(p.diasDisponibles) > 0 && Number(p.totalDiasGozados) > 0
     );
-    if (periodos.length === 0) return null;
-    const hoyIso = this.fechaActual;
-    const vigente = periodos.find((p) => {
-      const ini = String(p.periodo_inicio ?? p.fecha_inicio_periodo ?? '').slice(0, 10);
-      const fin = String(p.periodo_fin ?? p.fecha_fin_periodo ?? '').slice(0, 10);
-      return ini && fin && hoyIso >= ini && hoyIso < fin;
-    });
-    return vigente ?? periodos[periodos.length - 1];
+    if (pendientesConUso.length > 0) {
+      return pendientesConUso[0];
+    }
+
+    const pendientesConSaldo = lista.filter(
+      (p) => !p.completado && Number(p.diasDisponibles) > 0
+    );
+    if (pendientesConSaldo.length > 0) {
+      const hoyIso = this.fechaActual;
+      const vigentePendiente = pendientesConSaldo.find((p) => {
+        const ini = this.parsearFechaDDMMAAAAaISO(p.periodoInicio);
+        const fin = this.parsearFechaDDMMAAAAaISO(p.periodoFin);
+        return ini && fin && hoyIso >= ini && hoyIso < fin;
+      });
+      return vigentePendiente ?? pendientesConSaldo[0];
+    }
+
+    return lista[lista.length - 1];
   }
 
   private sincronizarDatosPeriodo(obj?: Record<string, unknown> | null): void {
     if (!obj || typeof obj !== 'object') return;
-    const listasPosibles = [
-      obj['periodos'],
-      obj['historial_periodos'],
-      obj['registro_vacaciones'],
-      Array.isArray(obj['vacaciones']) ? obj['vacaciones'] : null,
-    ];
-    for (const lista of listasPosibles) {
-      const periodo = this.seleccionarPeriodoRelevante(lista);
-      if (periodo) {
-        const iniFmt = this.formatearFechaDDMMAAAA(
-          periodo.periodo_inicio ?? periodo.fecha_inicio_periodo
-        );
-        const finFmt = this.formatearFechaDDMMAAAA(
-          periodo.periodo_fin ?? periodo.fecha_fin_periodo
-        );
-        if (iniFmt && finFmt) this.periodoActualEtiqueta = `${iniFmt} al ${finFmt}`;
-        const gozados = this.parsearNumeroSeguro(periodo.total_dias_gozados) ?? 0;
-        this.totalDiasGozadosPeriodoActual = gozados;
-        const disp =
-          this.parsearNumeroSeguro(periodo.dias_disponibles) ??
-          Math.max(0, Number((this.limiteDiasPeriodo - gozados).toFixed(2)));
-        this.diasDisponiblesVacaciones = Number(disp.toFixed(2));
-        return;
+    const candidatosObj = [
+      obj,
+      obj['resumen'] as Record<string, unknown> | undefined,
+      obj['vacaciones'] as Record<string, unknown> | undefined,
+    ].filter((x): x is Record<string, unknown> => Boolean(x && typeof x === 'object'));
+
+    for (const target of candidatosObj) {
+      const listasPosibles = [
+        target['periodos'],
+        target['periodos_vacaciones'],
+        target['historial_periodos'],
+        target['registro_vacaciones'],
+        Array.isArray(target['vacaciones']) ? target['vacaciones'] : null,
+      ];
+      for (const lista of listasPosibles) {
+        const mapeados = this.mapearPeriodos(lista);
+        if (mapeados.length > 0) {
+          this.periodosVacaciones = mapeados;
+          const periodo = this.seleccionarPeriodoNoTerminado(mapeados) ?? mapeados[0];
+          this.periodoSeleccionadoId = periodo.id;
+          this.periodoActualEtiqueta = periodo.etiqueta;
+          this.totalDiasGozadosPeriodoActual = periodo.totalDiasGozados;
+          this.diasDisponiblesVacaciones = periodo.diasDisponibles;
+          return;
+        }
       }
     }
-    const candidatos: unknown[] = [
-      obj['vacaciones_disponibles'],
-      obj['dias_disponibles_vacaciones'],
-      obj['dias_disponibles'],
-      obj['saldo_vacaciones'],
-    ];
-    for (const cand of candidatos) {
-      const num = this.parsearNumeroSeguro(cand);
-      if (num !== null) {
-        this.diasDisponiblesVacaciones = Number(num.toFixed(2));
-        this.totalDiasGozadosPeriodoActual = Math.max(
-          0,
-          Number((this.limiteDiasPeriodo - this.diasDisponiblesVacaciones).toFixed(2))
-        );
-        return;
+
+    for (const target of candidatosObj) {
+      const candidatos: unknown[] = [
+        target['vacaciones_disponibles'],
+        target['dias_disponibles_vacaciones'],
+        target['dias_disponibles'],
+        target['saldo_vacaciones'],
+      ];
+      for (const cand of candidatos) {
+        const num = this.parsearNumeroSeguro(cand);
+        if (num !== null) {
+          this.diasDisponiblesVacaciones = Number(num.toFixed(2));
+          this.totalDiasGozadosPeriodoActual = Math.max(
+            0,
+            Number((this.limiteDiasPeriodo - this.diasDisponiblesVacaciones).toFixed(2))
+          );
+          return;
+        }
       }
     }
   }
@@ -943,6 +1053,9 @@ export class SolicitarVacacionesComponent implements OnInit, AfterViewInit {
     const cargoReal = this.extraerCargo(origen);
     if (cargoReal) this.cargoSignal.set(cargoReal);
 
+    const ingresoReal = this.primerTexto(origen.fecha_ingreso, origen.ingreso, data.fecha_ingreso);
+    if (ingresoReal) this.fechaIngresoFormateada = this.formatearFechaDDMMAAAA(ingresoReal);
+
     const jefeReal = this.primerTexto(
       origen.nombre_jefe_inmediato,
       origen.jefe_inmediato,
@@ -961,145 +1074,241 @@ export class SolicitarVacacionesComponent implements OnInit, AfterViewInit {
       origen.sucursal_jefe,
       this.extraerSucursal(origen.jefe)
     );
-    if (jefeSucursal) this.sucursalJefeInmediato = jefeSucursal;
-
-    this.sincronizarDatosPeriodo(origenAny);
-    if (this.diasDisponiblesVacaciones === null) {
-      this.sincronizarDatosPeriodo(data as Record<string, unknown>);
+    if (jefeSucursal) {
+      this.sucursalJefeInmediato = jefeSucursal;
     }
 
-    this.actualizarQrsSegunPersonas(this.codigoEmpleadoActual, jefeSucursal);
+    this.sincronizarDatosPeriodo(origenAny);
+    this.actualizarQrsSegunPersonas(this.codigoEmpleadoActual, this.sucursalJefeInmediato);
     this.evaluarLimitePeriodoActual();
     this.cdr.detectChanges();
   }
 
   private cargarDatosColaborador(): void {
-    const u = this.usuario() as (UsuarioSesion & EmpleadoApiItem) | null;
-    this.aplicarDatosEmpleado(u);
-    if (!this.nombreColaborador) {
-      this.nombreColaborador = this.primerTexto(u?.codigo_empleado) ?? '';
+    const sesion: UsuarioSesion | null = this.usuario();
+    if (sesion) {
+      this.aplicarDatosEmpleado(sesion as unknown as EmpleadoApiItem);
     }
-    const empleadoId = u?.empleado_id ?? u?.id ?? '';
-    const codigoEmpleado = u?.codigo_empleado ?? '';
-    if (empleadoId || codigoEmpleado) {
-      const query = `?empleado_id=${encodeURIComponent(String(empleadoId))}&codigo_empleado=${encodeURIComponent(String(codigoEmpleado))}`;
-      this.http.get<EmpleadoApiItem>(`${this.apiUrl}/empleados/mi-expediente${query}`).subscribe({
-        next: (res) => {
-          this.aplicarDatosEmpleado(res);
-          this.buscarEnListaEmpleados(codigoEmpleado, this.nombreColaborador);
+
+    const sesionAny = sesion as unknown as Record<string, unknown> | null;
+    const empleadoId = Number(sesionAny?.['empleado_id'] ?? sesionAny?.['id'] ?? 0);
+    const codigo = this.codigoEmpleadoActual || sesion?.codigo_empleado;
+    if (!codigo && empleadoId <= 0) return;
+
+    const codEnc = encodeURIComponent(String(codigo ?? ''));
+    const rutasCandidatas = [
+      ...(codigo ? [`${this.apiUrl}/empleados/${codEnc}`] : []),
+      ...(codigo || empleadoId > 0
+        ? [
+            `${this.apiUrl}/empleados/mi-expediente?${[
+              empleadoId > 0 ? `empleado_id=${empleadoId}` : '',
+              codigo ? `codigo_empleado=${codEnc}` : '',
+            ]
+              .filter(Boolean)
+              .join('&')}`,
+          ]
+        : []),
+      ...(codigo
+        ? [
+            `${this.apiUrl}/vacaciones/empleado/${codEnc}`,
+            `${this.apiUrl}/vacaciones/historial/${codEnc}`,
+            `${this.apiUrl}/vacaciones/periodos/${codEnc}`,
+            `${this.apiUrl}/periodos-vacaciones/empleado/${codEnc}`,
+          ]
+        : []),
+    ];
+
+    const intentarRuta = (indice: number): void => {
+      if (indice >= rutasCandidatas.length) return;
+
+      this.http.get<Record<string, unknown>>(rutasCandidatas[indice]).subscribe({
+        next: (resp) => {
+          this.aplicarDatosEmpleado(resp as EmpleadoApiItem);
+          this.sincronizarDatosPeriodo(resp);
+          this.evaluarLimitePeriodoActual();
+          this.cdr.detectChanges();
+
+          if (this.periodosVacaciones.length === 0 && indice + 1 < rutasCandidatas.length) {
+            intentarRuta(indice + 1);
+          }
         },
-        error: () => this.buscarEnListaEmpleados(codigoEmpleado, this.nombreColaborador),
+        error: () => {
+          intentarRuta(indice + 1);
+        },
       });
-    } else {
-      this.buscarEnListaEmpleados('', this.nombreColaborador);
+    };
+
+    intentarRuta(0);
+  }
+
+  async generarYDescargarFiniquitoFirmado(): Promise<void> {
+    const periodo = this.periodosVacaciones.find((p) => p.id === this.periodoSeleccionadoId);
+    const [iniSplit, finSplit] = (this.periodoActualEtiqueta || '').split(' al ');
+    const periodoInicio = periodo?.periodoInicio || iniSplit || '';
+    const periodoFin = periodo?.periodoFin || finSplit || '';
+    const diasOtorgados = periodo?.diasOtorgados ?? this.limiteDiasPeriodo;
+
+    const [qrColab, qrJefe, qrExtra] = await Promise.all([
+      cargarQrComoDataUrl(this.candidatosQrColaborador),
+      this.nombreJefeInmediato.trim()
+        ? cargarQrComoDataUrl(this.candidatosQrJefe)
+        : Promise.resolve({ dataUrl: null, rutaUsada: null }),
+      this.esColaboradorConTripleQr
+        ? cargarQrComoDataUrl(this.candidatosQrVoBoExtra)
+        : Promise.resolve({ dataUrl: null, rutaUsada: null }),
+    ]);
+
+    const cardQr = (dataUrl: string | null, titulo: string, nombre: string) => `
+      <div style="display:flex;flex-direction:column;align-items:center;min-width:190px;">
+        <div style="width:120px;height:120px;border:1.5px solid #0f294a;border-radius:8px;display:flex;align-items:center;justify-content:center;overflow:hidden;background:#fff;">
+          ${
+            dataUrl
+              ? `<img src="${dataUrl}" alt="QR ${nombre}" style="width:100%;height:100%;object-fit:contain;padding:6px;" />`
+              : `<span style="font-size:11px;color:#64748b;">Sin QR</span>`
+          }
+        </div>
+        <div style="width:220px;border-top:1px solid #0f294a;margin-top:10px;padding-top:6px;text-align:center;">
+          <div style="font-weight:700;font-size:13px;">${nombre}</div>
+          <div style="font-size:12px;color:#475569;">${titulo}</div>
+        </div>
+      </div>
+    `;
+
+    const html = `<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8" />
+  <title>Finiquito de Vacaciones - ${this.nombreColaborador}</title>
+  <style>
+    body { font-family: Arial, sans-serif; color: #0f172a; margin: 36px; }
+    table { width: 100%; border-collapse: collapse; margin: 18px 0 24px; }
+    th, td { border: 1px solid #cbd5e1; padding: 10px 12px; text-align: left; font-size: 14px; }
+    th { width: 260px; background: #f8fafc; }
+    .firmas { display: flex; gap: 28px; flex-wrap: wrap; margin-top: 32px; }
+  </style>
+</head>
+<body>
+  <h2>FFDL DE GUATEMALA</h2>
+  <p>Fundación Fondo de Desarrollo Local de Guatemala · Microcrédito para el desarrollo</p>
+  <h3 style="text-align:center;color:#0f294a;margin-top:24px;">FINIQUITO DE VACACIONES</h3>
+  <table>
+    <tr><th>Nombre del empleado:</th><td>${this.nombreColaborador}</td></tr>
+    <tr><th>Cargo:</th><td>${this.cargoSignal() || '—'}</td></tr>
+    <tr><th>Ubicación:</th><td>${this.sucursalSignal() || '—'}</td></tr>
+    <tr><th>Fecha de ingreso:</th><td>${this.fechaIngresoFormateada || '—'}</td></tr>
+    <tr><th>Período de vacaciones del:</th><td>${periodoInicio} <strong>Al:</strong> ${periodoFin}</td></tr>
+    <tr><th>Días de vacaciones otorgados:</th><td><strong>${diasOtorgados}</strong></td></tr>
+  </table>
+  <p>
+    Yo, <strong>${this.nombreColaborador}</strong>, hago constar que he disfrutado de un total de
+    <strong>${diasOtorgados}</strong> días de vacaciones correspondientes al período de trabajo comprendido
+    del <strong>${periodoInicio}</strong>, al <strong>${periodoFin}</strong>.
+  </p>
+  <div class="firmas">
+    ${cardQr(qrColab.dataUrl, 'Firma del colaborador', this.nombreColaborador)}
+    ${
+      this.esColaboradorConTripleQr
+        ? cardQr(qrExtra.dataUrl, 'Vo. Bo. Lcda. Eva', this.nombreVoBoExtra)
+        : ''
     }
-  }
+    ${
+      this.nombreJefeInmediato.trim()
+        ? cardQr(qrJefe.dataUrl, 'Vo. Bo. Jefe inmediato', this.nombreJefeInmediato)
+        : ''
+    }
+  </div>
+</body>
+</html>`;
 
-  private buscarEnListaEmpleados(codigo: string, nombre: string): void {
-    this.http.get<any>(`${this.apiUrl}/empleados`).subscribe({
-      next: (res) => {
-        const lista: EmpleadoApiItem[] = Array.isArray(res)
-          ? res
-          : Array.isArray(res?.data)
-            ? res.data
-            : Array.isArray(res?.empleados)
-              ? res.empleados
-              : [];
-        const codigoNorm = codigo.trim().toLowerCase();
-        const nombreNorm = nombre.trim().toLowerCase();
-        const encontrado = lista.find((emp) => {
-          const codEmp = String(emp.codigo_empleado ?? '').trim().toLowerCase();
-          const nomEmp = (this.extraerNombre(emp) ?? '').toLowerCase();
-          return (
-            (codigoNorm.length > 0 && codEmp === codigoNorm) ||
-            (nombreNorm.length > 0 && nomEmp === nombreNorm)
-          );
-        });
-        if (encontrado) this.aplicarDatosEmpleado(encontrado);
-      },
-      error: () => {},
-    });
-  }
-
-  private obtenerFechaHoyISO(): string {
-    const hoy = new Date();
-    const anio = hoy.getFullYear();
-    const mes = String(hoy.getMonth() + 1).padStart(2, '0');
-    const dia = String(hoy.getDate()).padStart(2, '0');
-    return `${anio}-${mes}-${dia}`;
-  }
-
-  private diasDeAnticipacion(fechaAusenciaISO: string): number {
-    const hoy = new Date(`${this.fechaActual}T00:00:00`);
-    const fecha = new Date(`${fechaAusenciaISO}T00:00:00`);
-    return Math.ceil((fecha.getTime() - hoy.getTime()) / (1000 * 60 * 60 * 24));
+    const blob = new Blob([html], { type: 'text/html;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    const nombreArchivo = (this.nombreColaborador || 'Colaborador').replace(/\s+/g, '_');
+    a.href = url;
+    a.download = `Finiquito_Vacaciones_${nombreArchivo}.html`;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(url), 2000);
   }
 
   enviarSolicitud(): void {
     this.mensajeError = '';
     this.mensajeExito = '';
 
-    const filasValidas = this.filas.filter((f) => f.fecha_ausencia.trim().length > 0);
-    if (filasValidas.length === 0) {
-      this.mensajeError = 'Debes indicar al menos una fecha de ausencia.';
-      return;
-    }
-
-    const solicitaVacaciones = filasValidas.some((f) => f.tipo_permiso === 'Vacaciones');
-    if (solicitaVacaciones && this.periodoCumplio15Dias()) {
-      this.mensajeError = this.construirMensajeLimitePeriodo();
-      this.mensajeBloqueoPeriodo.set(this.mensajeError);
-      return;
-    }
-
-    const tieneAnticipacion = filasValidas.some(
-      (f) => this.diasDeAnticipacion(f.fecha_ausencia) >= 1
+    const filaInvalida = this.filas.find(
+      (f) => !f.fecha_ausencia || !f.tipo_permiso || !f.motivo
     );
-    const avisoFinal =
-      this.tipoAviso || (tieneAnticipacion ? 'coordinacion_anticipada' : 'aviso_posterior');
+    if (filaInvalida) {
+      this.mensajeError = 'Completa fecha, tipo de permiso y motivo en todas las filas.';
+      return;
+    }
 
-    const u = this.usuario();
+    const periodo = this.periodosVacaciones.find((p) => p.id === this.periodoSeleccionadoId);
+    const diasSolicitados = this.calcularDiasSolicitadosVacaciones();
+    const gozadosAntes = periodo?.totalDiasGozados ?? this.totalDiasGozadosPeriodoActual;
+    const gozadosDespues = Number((gozadosAntes + diasSolicitados).toFixed(2));
+    const dispAntes =
+      this.diasDisponiblesVacaciones !== null && this.diasDisponiblesVacaciones !== undefined
+        ? Number(this.diasDisponiblesVacaciones)
+        : this.limiteDiasPeriodo;
+    const saldoDespues = Math.max(0, Number((dispAntes - diasSolicitados).toFixed(2)));
+
+    const terminoPeriodo15Dias =
+      this.filas.some((f) => f.tipo_permiso === 'Vacaciones') &&
+      (saldoDespues <= 0 || gozadosDespues >= this.limiteDiasPeriodo);
+
     const payload = {
-      usuario_id: u?.id ?? null,
-      empleado_id: u?.empleado_id ?? null,
-      codigo_empleado: this.codigoEmpleadoActual || u?.codigo_empleado || null,
+      codigo_empleado: this.codigoEmpleadoActual,
       nombre_colaborador: this.nombreColaborador,
       sucursal: this.sucursalSignal(),
       cargo: this.cargoSignal(),
       fecha_solicitud: this.fechaActual,
+      periodo_id: periodo?.id ?? null,
+      periodo_etiqueta: this.periodoActualEtiqueta || null,
+      dias_disponibles_antes: dispAntes,
+      dias_solicitados_vacaciones: diasSolicitados,
+      saldo_proyectado_periodo: saldoDespues,
       modalidad_horario: this.modalidadHorario || null,
       condicion_salario: this.condicionSalario || null,
-      tipo_aviso: avisoFinal,
+      tipo_aviso: this.tipoAviso || null,
       tipo_motivo_especial: this.tipoMotivoEspecial || null,
       observaciones: this.observaciones.trim() || null,
-      evidencia_descripcion: this.evidenciaDescripcion.trim() || null,
+      detalles: this.filas,
       evidencias: this.evidencias,
-      firma_colaborador: this.firmaColaborador || null,
-      nombre_jefe_inmediato: this.nombreJefeInmediato || null,
-      firma_jefe_inmediato: this.firmaJefeInmediato || null,
       firmas: this.construirPayloadFirmas(),
-      detalles: filasValidas.map((f) => ({
-        fecha_ausencia: f.fecha_ausencia,
-        horario_ausencia: f.horario_ausencia,
-        cantidad_solicitada: Number(f.cantidad_solicitada) || 1,
-        unidad_tiempo: f.unidad_tiempo,
-        dias_horas_solicitadas: f.dias_horas_solicitadas,
-        tipo_permiso: f.tipo_permiso,
-        motivo: f.motivo,
-      })),
     };
 
     this.cargando = true;
-    this.http.post<any>(`${this.apiUrl}/solicitudes`, payload).subscribe({
-      next: (res) => {
+    this.http.post(`${this.apiUrl}/solicitudes-ausencia`, payload).subscribe({
+      next: async () => {
         this.cargando = false;
-        this.mensajeExito = res?.message || 'Solicitud de ausencia enviada correctamente.';
+
+        if (periodo) {
+          periodo.diasDisponibles = saldoDespues;
+          periodo.totalDiasGozados = Math.min(periodo.diasOtorgados, gozadosDespues);
+          periodo.completado = terminoPeriodo15Dias;
+        }
+        this.diasDisponiblesVacaciones = saldoDespues;
+        this.totalDiasGozadosPeriodoActual = Math.min(this.limiteDiasPeriodo, gozadosDespues);
+
+        const clavePeriodo = periodo?.id ?? this.periodoActualEtiqueta;
+        if (
+          terminoPeriodo15Dias &&
+          clavePeriodo &&
+          !this.periodosFiniquitadosEnSesion.has(clavePeriodo)
+        ) {
+          this.periodosFiniquitadosEnSesion.add(clavePeriodo);
+          await this.generarYDescargarFiniquitoFirmado();
+          this.mensajeExito =
+            'Solicitud enviada. Se completó el período de 15 días y se descargó el finiquito firmado con QR.';
+        } else {
+          this.mensajeExito = 'Solicitud enviada correctamente.';
+        }
         this.cdr.detectChanges();
       },
       error: (err) => {
         this.cargando = false;
         this.mensajeError =
-          err?.error?.message || 'No se pudo enviar la solicitud de ausencia.';
+          err?.error?.message || 'No se pudo enviar la solicitud. Intenta de nuevo.';
         this.cdr.detectChanges();
       },
     });
