@@ -1,5 +1,6 @@
 import type { Request, Response } from "express";
 import { EmpleadoService } from "../service/EmpleadoService.ts";
+import { resolverQrColaboradorArchivo } from "../utils/firmaDigital.ts";
 
 export class EmpleadoController {
   private readonly empleadoService: EmpleadoService;
@@ -146,14 +147,47 @@ export class EmpleadoController {
         return;
       }
 
+      const empleado = await this.empleadoService.obtenerEmpleado(id);
+      if (!empleado) {
+        res.status(404).json({ message: "Empleado no encontrado" });
+        return;
+      }
+
+      const empRecord = empleado as Record<string, unknown>;
+      const nombreColaborador = String(
+        empRecord.nombre_completo ?? empRecord.nombre ?? ""
+      ).trim();
+      const codigoEmpleado = String(empRecord.codigo_empleado ?? "").trim();
+      const lugar = String(empRecord.lugar ?? empRecord.sucursal ?? "").trim();
+
+      const qrColaborador = resolverQrColaboradorArchivo({
+        nombre: nombreColaborador,
+        codigoEmpleado,
+        lugar,
+      });
+
       const finiquito = await this.empleadoService.generarFiniquito(id, {
         fechaFiniquito: req.body?.fecha_finiquito,
         descontarDias: Boolean(req.body?.descontar_dias),
       });
 
+      const finiquitoObj =
+        finiquito && typeof finiquito === "object"
+          ? (finiquito as Record<string, unknown>)
+          : { valor: finiquito };
+
       res.status(200).json({
         message: "Finiquito generado correctamente",
-        finiquito,
+        finiquito: {
+          ...finiquitoObj,
+          firmas_qr: {
+            colaborador: {
+              nombre: nombreColaborador,
+              qr_ruta: qrColaborador.rutaRelativa,
+              qr_data_url: qrColaborador.dataUrl,
+            },
+          },
+        },
       });
     } catch (error) {
       const mensaje =

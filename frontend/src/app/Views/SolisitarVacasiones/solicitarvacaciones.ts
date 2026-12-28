@@ -16,6 +16,7 @@ import { AuthService, type UsuarioSesion } from '../../core/services/auth.servic
 import {
   obtenerCandidatosQr,
   resolverQrAbsoluto,
+  resolverQrPrincipal,
 } from '../../utils/qr-firmas.util';
 
 interface DetalleAusenciaFila {
@@ -67,6 +68,10 @@ interface EmpleadoApiItem {
   agencia?: string;
   jefe_inmediato?: string | null;
   nombre_jefe_inmediato?: string | null;
+  jefe_nombre?: string | null;
+  nombre_jefe?: string | null;
+  jefeInmediato?: string | null;
+  supervisor?: string | null;
   sucursal_jefe?: string | null;
   jefe?: EmpleadoApiItem | null;
   fecha_ingreso?: string | null;
@@ -138,6 +143,7 @@ export class SolicitarVacacionesComponent implements OnInit, AfterViewInit {
   readonly opcionesTipoPermisoLista: string[] = Object.keys(MOTIVOS_POR_TIPO_PERMISO);
 
   nombreColaborador = '';
+  codigoEmpleadoActual = '';
   fechaActual = this.obtenerFechaHoyISO();
   fechaActualFormateada = this.formatearFechaDDMMAAAA(this.fechaActual);
 
@@ -150,7 +156,7 @@ export class SolicitarVacacionesComponent implements OnInit, AfterViewInit {
   }
   set sucursal(valor: string) {
     this.sucursalSignal.set(valor);
-    this.actualizarQrsSegunPersonas();
+    this.actualizarQrsSegunPersonas(this.codigoEmpleadoActual, this.sucursalJefeInmediato);
   }
 
   get cargo(): string {
@@ -182,6 +188,13 @@ export class SolicitarVacacionesComponent implements OnInit, AfterViewInit {
   nombreJefeInmediato = '';
   sucursalJefeInmediato = '';
   firmaJefeInmediato = '';
+
+  // 3.er QR (Vo. Bo. Lcda. Eva) exclusivo para Samy Josue Ruiz Monzón
+  esColaboradorConTripleQr = false;
+  nombreVoBoExtra = 'Eva Maritza Gómez Osorio de Aroche';
+  qrVoBoExtraSrc = '';
+  private candidatosQrVoBoExtra: string[] = [];
+  private indiceQrVoBoExtra = 0;
 
   qrColaboradorSrc = '';
   qrJefeSrc = '';
@@ -278,51 +291,120 @@ export class SolicitarVacacionesComponent implements OnInit, AfterViewInit {
   ): void {
     const sucursalColab = this.sucursalSignal();
     const sucursalJefeFinal = sucursalJefe || this.sucursalJefeInmediato || sucursalColab;
+    const codigoFinal = codigoEmpleado ?? this.codigoEmpleadoActual;
 
     this.candidatosQrColaborador = obtenerCandidatosQr({
       nombre: this.nombreColaborador,
-      codigoEmpleado,
+      codigoEmpleado: codigoFinal,
       sucursal: sucursalColab,
     });
     this.indiceQrColaborador = 0;
-    this.qrColaboradorSrc = this.candidatosQrColaborador[0] ?? '';
+    this.qrColaboradorSrc =
+      this.candidatosQrColaborador[0] ??
+      resolverQrPrincipal({
+        nombre: this.nombreColaborador,
+        codigoEmpleado: codigoFinal,
+        sucursal: sucursalColab,
+      });
 
-    const candidatosJefeSucursal = obtenerCandidatosQr({
-      nombre: this.nombreJefeInmediato,
-      sucursal: sucursalJefeFinal,
-    });
-    const candidatosJefeCentral = obtenerCandidatosQr({
-      nombre: this.nombreJefeInmediato,
-      sucursal: 'QR Oficinas Central',
-    });
+    if (!this.nombreJefeInmediato.trim()) {
+      this.candidatosQrJefe = [];
+      this.indiceQrJefe = 0;
+      this.qrJefeSrc = '';
+    } else {
+      const candidatosJefeSucursal = obtenerCandidatosQr({
+        nombre: this.nombreJefeInmediato,
+        sucursal: sucursalJefeFinal,
+      });
+      const candidatosJefeCentral = obtenerCandidatosQr({
+        nombre: this.nombreJefeInmediato,
+        sucursal: 'QR Oficina Central',
+      });
+      const candidatosJefeGlobal = obtenerCandidatosQr({
+        nombre: this.nombreJefeInmediato,
+      });
 
-    this.candidatosQrJefe = Array.from(
-      new Set([...candidatosJefeSucursal, ...candidatosJefeCentral])
-    );
-    this.indiceQrJefe = 0;
-    this.qrJefeSrc = this.candidatosQrJefe[0] ?? '';
+      this.candidatosQrJefe = Array.from(
+        new Set([
+          ...candidatosJefeSucursal,
+          ...candidatosJefeCentral,
+          ...candidatosJefeGlobal,
+        ])
+      );
+      this.indiceQrJefe = 0;
+      this.qrJefeSrc = this.candidatosQrJefe[0] ?? '';
+    }
+
+    const codigoLimpio = String(codigoFinal ?? '').trim();
+    const nombreLimpio = this.nombreColaborador.toLowerCase();
+    this.esColaboradorConTripleQr =
+      codigoLimpio === '413' ||
+      (nombreLimpio.includes('samy') && nombreLimpio.includes('ruiz'));
+
+    if (this.esColaboradorConTripleQr) {
+      this.candidatosQrVoBoExtra = Array.from(
+        new Set([
+          ...obtenerCandidatosQr({
+            nombre: this.nombreVoBoExtra,
+            sucursal: 'QR Oficina Central',
+          }),
+          ...obtenerCandidatosQr({
+            nombre: 'Eva',
+            sucursal: sucursalColab,
+          }),
+        ])
+      );
+      this.indiceQrVoBoExtra = 0;
+      this.qrVoBoExtraSrc = this.candidatosQrVoBoExtra[0] ?? '';
+    } else {
+      this.candidatosQrVoBoExtra = [];
+      this.indiceQrVoBoExtra = 0;
+      this.qrVoBoExtraSrc = '';
+    }
 
     this.cdr.detectChanges();
   }
 
   onErrorQrColaborador(event: Event): void {
+    const img = event.target as HTMLImageElement | null;
     this.indiceQrColaborador += 1;
     if (this.indiceQrColaborador < this.candidatosQrColaborador.length) {
+      if (img) img.style.display = '';
       this.qrColaboradorSrc = this.candidatosQrColaborador[this.indiceQrColaborador];
+      this.cdr.detectChanges();
       return;
     }
     this.qrColaboradorSrc = '';
-    (event.target as HTMLImageElement).style.display = 'none';
+    if (img) img.style.display = 'none';
+    this.cdr.detectChanges();
   }
 
   onErrorQrJefe(event: Event): void {
+    const img = event.target as HTMLImageElement | null;
     this.indiceQrJefe += 1;
     if (this.indiceQrJefe < this.candidatosQrJefe.length) {
+      if (img) img.style.display = '';
       this.qrJefeSrc = this.candidatosQrJefe[this.indiceQrJefe];
+      this.cdr.detectChanges();
       return;
     }
     this.qrJefeSrc = '';
-    (event.target as HTMLImageElement).style.display = 'none';
+    if (img) img.style.display = 'none';
+    this.cdr.detectChanges();
+  }
+
+  onErrorQrVoBoExtra(event: Event): void {
+    const img = event.target as HTMLImageElement | null;
+    this.indiceQrVoBoExtra += 1;
+    if (this.indiceQrVoBoExtra < this.candidatosQrVoBoExtra.length) {
+      if (img) img.style.display = '';
+      this.qrVoBoExtraSrc = this.candidatosQrVoBoExtra[this.indiceQrVoBoExtra];
+      this.cdr.detectChanges();
+      return;
+    }
+    this.qrVoBoExtraSrc = '';
+    if (img) img.style.display = 'none';
+    this.cdr.detectChanges();
   }
 
   construirPayloadFirmas() {
@@ -334,6 +416,13 @@ export class SolicitarVacacionesComponent implements OnInit, AfterViewInit {
         qr_ruta: this.qrColaboradorSrc || null,
         qr_url: resolverQrAbsoluto(this.qrColaboradorSrc) || null,
       },
+      vo_bo_extra: this.esColaboradorConTripleQr
+        ? {
+            nombre: this.nombreVoBoExtra,
+            qr_ruta: this.qrVoBoExtraSrc || null,
+            qr_url: resolverQrAbsoluto(this.qrVoBoExtraSrc) || null,
+          }
+        : null,
       jefe_inmediato: {
         nombre: this.nombreJefeInmediato,
         sucursal: this.sucursalJefeInmediato || this.sucursalSignal(),
@@ -391,6 +480,20 @@ export class SolicitarVacacionesComponent implements OnInit, AfterViewInit {
       tipo_permiso: tipoPermiso,
       motivo: motivoInicial,
     };
+  }
+
+  agregarFila(): void {
+    const tipoBase = this.filas[this.filas.length - 1]?.tipo_permiso || 'Vacaciones';
+    this.filas.push(this.crearFilaVacia(tipoBase));
+    this.evaluarLimitePeriodoActual();
+    this.cdr.detectChanges();
+  }
+
+  eliminarFila(index: number): void {
+    if (this.filas.length <= 1) return;
+    this.filas.splice(index, 1);
+    this.evaluarLimitePeriodoActual();
+    this.cdr.detectChanges();
   }
 
   alCambiarHorarioFila(index: number, horarioSeleccionado?: string): void {
@@ -826,6 +929,11 @@ export class SolicitarVacacionesComponent implements OnInit, AfterViewInit {
       (data.expediente && typeof data.expediente === 'object' ? data.expediente : null) ??
       data;
 
+    const origenAny = origen as Record<string, unknown>;
+
+    const codigoReal = this.primerTexto(origen.codigo_empleado, data.codigo_empleado);
+    if (codigoReal) this.codigoEmpleadoActual = codigoReal;
+
     const nombreReal = this.extraerNombre(origen);
     if (nombreReal) this.nombreColaborador = nombreReal;
 
@@ -835,8 +943,19 @@ export class SolicitarVacacionesComponent implements OnInit, AfterViewInit {
     const cargoReal = this.extraerCargo(origen);
     if (cargoReal) this.cargoSignal.set(cargoReal);
 
-    const jefeReal = this.primerTexto(origen.nombre_jefe_inmediato, origen.jefe_inmediato);
-    if (jefeReal) this.nombreJefeInmediato = this.limpiarNombreJefe(jefeReal);
+    const jefeReal = this.primerTexto(
+      origen.nombre_jefe_inmediato,
+      origen.jefe_inmediato,
+      origen.jefe_nombre,
+      origen.nombre_jefe,
+      origen.jefeInmediato,
+      origen.supervisor,
+      origenAny['jefe_directo'],
+      this.extraerNombre(origen.jefe)
+    );
+    if (jefeReal) {
+      this.nombreJefeInmediato = this.limpiarNombreJefe(jefeReal);
+    }
 
     const jefeSucursal = this.primerTexto(
       origen.sucursal_jefe,
@@ -844,15 +963,12 @@ export class SolicitarVacacionesComponent implements OnInit, AfterViewInit {
     );
     if (jefeSucursal) this.sucursalJefeInmediato = jefeSucursal;
 
-    this.sincronizarDatosPeriodo(origen as Record<string, unknown>);
+    this.sincronizarDatosPeriodo(origenAny);
     if (this.diasDisponiblesVacaciones === null) {
       this.sincronizarDatosPeriodo(data as Record<string, unknown>);
     }
 
-    this.actualizarQrsSegunPersonas(
-      origen.codigo_empleado ?? data.codigo_empleado,
-      jefeSucursal
-    );
+    this.actualizarQrsSegunPersonas(this.codigoEmpleadoActual, jefeSucursal);
     this.evaluarLimitePeriodoActual();
     this.cdr.detectChanges();
   }
@@ -870,13 +986,7 @@ export class SolicitarVacacionesComponent implements OnInit, AfterViewInit {
       this.http.get<EmpleadoApiItem>(`${this.apiUrl}/empleados/mi-expediente${query}`).subscribe({
         next: (res) => {
           this.aplicarDatosEmpleado(res);
-          if (
-            !this.sucursalSignal() ||
-            !this.cargoSignal() ||
-            this.diasDisponiblesVacaciones === null
-          ) {
-            this.buscarEnListaEmpleados(codigoEmpleado, this.nombreColaborador);
-          }
+          this.buscarEnListaEmpleados(codigoEmpleado, this.nombreColaborador);
         },
         error: () => this.buscarEnListaEmpleados(codigoEmpleado, this.nombreColaborador),
       });
@@ -920,107 +1030,76 @@ export class SolicitarVacacionesComponent implements OnInit, AfterViewInit {
   }
 
   private diasDeAnticipacion(fechaAusenciaISO: string): number {
-    const [anioBase, mesBase, diaBase] = this.fechaActual.split('-').map(Number);
-    const [anioAus, mesAus, diaAus] = fechaAusenciaISO.split('-').map(Number);
-    if (!anioBase || !mesBase || !diaBase || !anioAus || !mesAus || !diaAus) return 0;
-    const utcBase = Date.UTC(anioBase, mesBase - 1, diaBase);
-    const utcAus = Date.UTC(anioAus, mesAus - 1, diaAus);
-    return Math.round((utcAus - utcBase) / (1000 * 60 * 60 * 24));
-  }
-
-  private calcularTotalDiasSolicitados(): number {
-    return this.filas.reduce((acc, fila) => {
-      const cantidad = Number(fila.cantidad_solicitada);
-      if (Number.isFinite(cantidad) && cantidad > 0) {
-        return (
-          acc +
-          (fila.unidad_tiempo === 'horas' ? Number((cantidad / 8).toFixed(2)) : cantidad)
-        );
-      }
-      const texto = String(fila.dias_horas_solicitadas ?? '').trim().replace(',', '.');
-      const match = texto.match(/(\d+(?:\.\d+)?)/);
-      const num = match ? Number(match[1]) : 0;
-      return acc + (Number.isFinite(num) && num > 0 ? num : 1);
-    }, 0);
-  }
-
-  agregarFila(): void {
-    const tipoBase = this.filas[0]?.tipo_permiso || 'Vacaciones';
-    const motivoBase = this.filas[0]?.motivo;
-    this.filas.push(this.crearFilaVacia(tipoBase, motivoBase));
-    this.evaluarLimitePeriodoActual();
-  }
-
-  eliminarFila(index: number): void {
-    if (this.filas.length <= 1) return;
-    this.filas.splice(index, 1);
-    this.evaluarLimitePeriodoActual();
+    const hoy = new Date(`${this.fechaActual}T00:00:00`);
+    const fecha = new Date(`${fechaAusenciaISO}T00:00:00`);
+    return Math.ceil((fecha.getTime() - hoy.getTime()) / (1000 * 60 * 60 * 24));
   }
 
   enviarSolicitud(): void {
     this.mensajeError = '';
     this.mensajeExito = '';
 
-    const filaSinFecha = this.filas.find((f) => !f.fecha_ausencia?.trim());
-    if (filaSinFecha) {
-      this.mensajeError = 'Selecciona la fecha de ausencia en todas las filas.';
+    const filasValidas = this.filas.filter((f) => f.fecha_ausencia.trim().length > 0);
+    if (filasValidas.length === 0) {
+      this.mensajeError = 'Debes indicar al menos una fecha de ausencia.';
       return;
     }
 
-    const solicitaVacaciones = this.filas.some((f) => f.tipo_permiso === 'Vacaciones');
+    const solicitaVacaciones = filasValidas.some((f) => f.tipo_permiso === 'Vacaciones');
     if (solicitaVacaciones && this.periodoCumplio15Dias()) {
       this.mensajeError = this.construirMensajeLimitePeriodo();
+      this.mensajeBloqueoPeriodo.set(this.mensajeError);
       return;
     }
 
-    const u = this.usuario() as (UsuarioSesion & EmpleadoApiItem) | null;
-    const firmas = this.construirPayloadFirmas();
+    const tieneAnticipacion = filasValidas.some(
+      (f) => this.diasDeAnticipacion(f.fecha_ausencia) >= 1
+    );
+    const avisoFinal =
+      this.tipoAviso || (tieneAnticipacion ? 'coordinacion_anticipada' : 'aviso_posterior');
 
+    const u = this.usuario();
     const payload = {
-      empleado_id: u?.empleado_id ?? u?.id ?? null,
-      codigo_empleado: u?.codigo_empleado ?? null,
+      usuario_id: u?.id ?? null,
+      empleado_id: u?.empleado_id ?? null,
+      codigo_empleado: this.codigoEmpleadoActual || u?.codigo_empleado || null,
       nombre_colaborador: this.nombreColaborador,
-      fecha_solicitud: this.fechaActual,
       sucursal: this.sucursalSignal(),
       cargo: this.cargoSignal(),
-      tipo_aviso: this.tipoAviso,
-      modalidad_horario: this.modalidadHorario,
-      condicion_salario: this.condicionSalario,
-      tipo_motivo_especial: this.tipoMotivoEspecial,
-      dias_disponibles_vacaciones: this.diasDisponiblesVacaciones,
-      observaciones: this.observaciones,
-      evidencia_descripcion: this.evidenciaDescripcion,
+      fecha_solicitud: this.fechaActual,
+      modalidad_horario: this.modalidadHorario || null,
+      condicion_salario: this.condicionSalario || null,
+      tipo_aviso: avisoFinal,
+      tipo_motivo_especial: this.tipoMotivoEspecial || null,
+      observaciones: this.observaciones.trim() || null,
+      evidencia_descripcion: this.evidenciaDescripcion.trim() || null,
       evidencias: this.evidencias,
-      nombre_jefe_inmediato: this.nombreJefeInmediato,
       firma_colaborador: this.firmaColaborador || null,
+      nombre_jefe_inmediato: this.nombreJefeInmediato || null,
       firma_jefe_inmediato: this.firmaJefeInmediato || null,
-      qr_colaborador_ruta: firmas.colaborador.qr_ruta,
-      qr_colaborador_url: firmas.colaborador.qr_url,
-      qr_jefe_ruta: firmas.jefe_inmediato.qr_ruta,
-      qr_jefe_url: firmas.jefe_inmediato.qr_url,
-      firmas,
-      filas: this.filas.map((fila) => ({
-        ...fila,
-        fecha_ausencia_ddmmaaaa: this.formatearFechaDDMMAAAA(fila.fecha_ausencia),
-        anticipacion_dias: this.diasDeAnticipacion(fila.fecha_ausencia),
+      firmas: this.construirPayloadFirmas(),
+      detalles: filasValidas.map((f) => ({
+        fecha_ausencia: f.fecha_ausencia,
+        horario_ausencia: f.horario_ausencia,
+        cantidad_solicitada: Number(f.cantidad_solicitada) || 1,
+        unidad_tiempo: f.unidad_tiempo,
+        dias_horas_solicitadas: f.dias_horas_solicitadas,
+        tipo_permiso: f.tipo_permiso,
+        motivo: f.motivo,
       })),
-      total_dias_solicitados: this.calcularTotalDiasSolicitados(),
     };
 
     this.cargando = true;
-
-    this.http.post(`${this.apiUrl}/solicitudes-ausencia`, payload).subscribe({
-      next: () => {
+    this.http.post<any>(`${this.apiUrl}/solicitudes`, payload).subscribe({
+      next: (res) => {
         this.cargando = false;
-        this.mensajeExito = 'Solicitud de ausencia enviada correctamente.';
+        this.mensajeExito = res?.message || 'Solicitud de ausencia enviada correctamente.';
         this.cdr.detectChanges();
       },
       error: (err) => {
         this.cargando = false;
         this.mensajeError =
-          err?.error?.message ||
-          err?.error?.error ||
-          'No se pudo enviar la solicitud. Verifica la conexión con el servidor.';
+          err?.error?.message || 'No se pudo enviar la solicitud de ausencia.';
         this.cdr.detectChanges();
       },
     });

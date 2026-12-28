@@ -169,7 +169,7 @@
         </button>
       </div>
 
-      <!-- Sección de selección con "X" (solo Coordinación anticipada / Aviso posterior) -->
+      <!-- Sección de selección con "X" -->
       <p class="sv-intro">
         A continuación seleccionar en cada columna la opción que corresponda con una X:
       </p>
@@ -202,7 +202,7 @@
         </div>
       </div>
 
-      <!-- Espacio para agregar evidencia del motivo de ausencia -->
+      <!-- Evidencia de ausencia -->
       <div class="sv-important-box" style="margin-bottom: 18px;">
         <div class="sv-important-title">Evidencia de ausencia (respaldo del motivo):</div>
         <p style="margin: 4px 0 10px; font-size: 13px; color: #475569;">
@@ -311,8 +311,13 @@
         </div>
       </div>
 
-      <!-- Códigos QR y Vo. Bo. (dinámicos por colaborador, jefe inmediato y sucursal) -->
-      <div class="sv-signatures-grid" style="margin-top: 12px;">
+      <!-- Códigos QR y Vo. Bo. (2 QR por defecto, 3 QR solo para Samy) -->
+      <div
+        class="sv-signatures-grid"
+        style="margin-top: 12px;"
+        [style.grid-template-columns]="esColaboradorConTripleQr ? 'repeat(3, minmax(0, 1fr))' : 'repeat(2, minmax(0, 1fr))'"
+      >
+        <!-- QR 1: Colaborador -->
         <div class="sv-sig-block" style="display: flex; flex-direction: column; align-items: center;">
           <div style="width: 120px; height: 120px; border: 1.5px solid #0f294a; border-radius: 8px; background: #fff; display: flex; align-items: center; justify-content: center; overflow: hidden;">
             <img
@@ -342,6 +347,41 @@
           <span class="sv-sig-caption">Nombre colaborador</span>
         </div>
 
+        <!-- QR 2 (solo Samy): Vo. Bo. Lcda. Eva -->
+        <div
+          *ngIf="esColaboradorConTripleQr"
+          class="sv-sig-block"
+          style="display: flex; flex-direction: column; align-items: center;"
+        >
+          <div style="width: 120px; height: 120px; border: 1.5px solid #0f294a; border-radius: 8px; background: #fff; display: flex; align-items: center; justify-content: center; overflow: hidden;">
+            <img
+              *ngIf="qrVoBoExtraSrc"
+              [src]="qrVoBoExtraSrc"
+              [alt]="'QR Vo. Bo. ' + nombreVoBoExtra"
+              class="qr-img"
+              style="width: 100%; height: 100%; object-fit: contain; padding: 6px;"
+              (error)="onErrorQrVoBoExtra($event)"
+            />
+            <span
+              *ngIf="!qrVoBoExtraSrc"
+              style="font-size: 11px; color: #64748b; text-align: center; padding: 8px;"
+            >
+              Sin QR
+            </span>
+          </div>
+          <span class="sv-sig-caption" style="margin-top: 8px;">Vo. Bo. Lcda. Eva</span>
+
+          <input
+            type="text"
+            class="sv-sig-name-input"
+            [(ngModel)]="nombreVoBoExtra"
+            name="nombreVoBoExtra"
+            readonly
+          />
+          <span class="sv-sig-caption">Visto bueno</span>
+        </div>
+
+        <!-- QR 3: Jefe inmediato -->
         <div class="sv-sig-block" style="display: flex; flex-direction: column; align-items: center;">
           <div style="width: 120px; height: 120px; border: 1.5px solid #0f294a; border-radius: 8px; background: #fff; display: flex; align-items: center; justify-content: center; overflow: hidden;">
             <img
